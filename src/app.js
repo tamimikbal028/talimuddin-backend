@@ -12,13 +12,11 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 
-const IP_ADDRESS = "192.168.0.103";
-
 app.use(
   cors({
     origin: [
-      "https://talimuddin-frontend.vercel.app",
       "https://talimuddin-ell.pages.dev",
+      "https://talimuddinacademy.pages.dev",
       "http://localhost:5173",
     ],
     credentials: true,

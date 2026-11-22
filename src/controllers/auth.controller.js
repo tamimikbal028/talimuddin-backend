@@ -34,7 +34,7 @@ const registerUser = AsyncHandler(async (req, res) => {
       );
   }
 
-  const { user, meta, accessToken, refreshToken, supabaseSession } = result;
+  const { user, meta, accessToken, refreshToken } = result;
 
   return res
     .status(201)
@@ -43,14 +43,14 @@ const registerUser = AsyncHandler(async (req, res) => {
     .json(
       new ApiResponse(
         200,
-        { user, meta, supabaseSession },
+        { user, meta },
         "User registered Successfully"
       )
     );
 });
 
 const loginUser = AsyncHandler(async (req, res) => {
-  const { user, meta, accessToken, refreshToken, supabaseSession } =
+  const { user, meta, accessToken, refreshToken } =
     await authServices.loginUserService(req.body);
 
   return res
@@ -58,7 +58,7 @@ const loginUser = AsyncHandler(async (req, res) => {
     .cookie("accessToken", accessToken, cookieOptions)
     .cookie("refreshToken", refreshToken, cookieOptions)
     .json(
-      new ApiResponse(200, { user, meta, supabaseSession }, `Welcome back ${user.full_name}!`)
+      new ApiResponse(200, { user, meta }, `Welcome back ${user.full_name}!`)
     );
 });
 

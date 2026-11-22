@@ -186,20 +186,12 @@ const registerUserService = async (userData) => {
   const { accessToken, refreshToken } =
     await generateAccessAndRefreshTokens(userId);
 
-  const supabaseSession = authData.session
-    ? {
-        access_token: authData.session.access_token,
-        refresh_token: authData.session.refresh_token,
-      }
-    : null;
-
   return {
     emailConfirmationRequired: false,
     user: userWithMeta,
     meta,
     accessToken,
     refreshToken,
-    supabaseSession,
   };
 };
 
@@ -236,19 +228,11 @@ const loginUserService = async ({ email, password }) => {
 
   const { user: userWithMeta, meta } = await GetAuthUserWithMeta(profile);
 
-  const supabaseSession = signInData?.session
-    ? {
-        access_token: signInData.session.access_token,
-        refresh_token: signInData.session.refresh_token,
-      }
-    : null;
-
   return {
     user: userWithMeta,
     meta,
     accessToken,
     refreshToken,
-    supabaseSession,
   };
 };
 
