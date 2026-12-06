@@ -15,6 +15,7 @@ import {
 
 import branchControllers from "../controllers/branch.controller.js";
 import branchFinanceRouter from "./branchFinance.routes.js";
+import branchReportRouter from "./branchReport.routes.js";
 
 const router = Router();
 
@@ -43,6 +44,9 @@ router.get("/:branchId", optionalAuth, branchControllers.getBranchDetails);
 
 // Branch Finance Sub-Routes (Strictly guarded)
 router.use("/:branchId/finance", verifyJWT, branchFinanceRouter);
+
+// Branch Report Sub-Routes (Strictly guarded)
+router.use("/:branchId/reports", verifyJWT, branchReportRouter);
 
 // Branch Creation & Joining
 router.post(
