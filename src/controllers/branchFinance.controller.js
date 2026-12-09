@@ -8,7 +8,8 @@ const getCategoriesList = AsyncHandler(async (req, res) => {
 
   const { categories } = await branchFinanceServices.getCategoriesListService(
     branchId,
-    userId
+    userId,
+    req.query
   );
 
   const response = res
@@ -81,7 +82,8 @@ const getFinanceSummary = AsyncHandler(async (req, res) => {
 
   const { overall, monthlyStats } = await branchFinanceServices.getFinanceSummaryService(
     branchId,
-    userId
+    userId,
+    req.query
   );
 
   const response = res
@@ -169,13 +171,15 @@ const deleteFinanceEntry = AsyncHandler(async (req, res) => {
   const userId = req.user.id;
   const actionCode =
     req.body?.actionCode || req.headers["x-action-code"] || req.query?.actionCode;
+  const scope = req.query?.scope ?? req.body?.scope;
 
   const { entryId: deletedId } =
     await branchFinanceServices.deleteFinanceEntryService(
       branchId,
       userId,
       entryId,
-      actionCode
+      actionCode,
+      scope
     );
 
   const response = res
@@ -212,7 +216,8 @@ const getFinancePayments = AsyncHandler(async (req, res) => {
   const { payments } = await branchFinanceServices.getFinancePaymentsService(
     branchId,
     userId,
-    entryId
+    entryId,
+    req.query
   );
 
   const response = res

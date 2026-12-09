@@ -1,6 +1,180 @@
 import { supabase } from "../config/supabase.js";
 import { ApiError } from "../utils/ApiError.js";
-import { FINANCE_TYPES, PAYMENT_STATUS } from "../constants/finance.js";
+import {
+  FINANCE_SCOPES,
+  FINANCE_TYPES,
+  LIBRARY_AUTO_ONLY_CATEGORY_NAMES,
+  LIBRARY_SYSTEM_FINANCE_CATEGORIES,
+  PAYMENT_STATUS,
+} from "../constants/finance.js";
+
+const isLibraryAutoOnlyCategory = (category, scope) =>
+  scope === FINANCE_SCOPES.LIBRARY &&
+  Boolean(category?.is_locked) &&
+  LIBRARY_AUTO_ONLY_CATEGORY_NAMES.includes(
+    `${category?.type}:${category?.name}`
+  );
+
+const normalizeFinanceScope = (scope) => {
+  if (scope === undefined || scope === null || scope === "") {
+    return FINANCE_SCOPES.MAIN;
+  }
+  const normalized = String(scope).trim().toUpperCase();
+  if (
+    normalized !== FINANCE_SCOPES.MAIN &&
+    normalized !== FINANCE_SCOPES.LIBRARY
+  ) {
+    throw new ApiError(400, "Finance scope must be MAIN or LIBRARY");
+  }
+  return normalized;
+};
+
+const requireFinanceAccess = async (branchId, userId, scope, options = {}) => {
+  const authOptions =
+    scope === FINANCE_SCOPES.LIBRARY
+      ? { requireStrictAdmin: true }
+      : options;
+  return requireBranchAdmin(branchId, userId, authOptions);
+};
+
+const ensureLibraryDefaultCategoriesService = async (branchId) => {
+  const defaultRows = Object.values(LIBRARY_SYSTEM_FINANCE_CATEGORIES).map(
+    (item) => ({
+      branch_id: branchId,
+      name: item.name,
+      type: item.type,
+      scope: item.scope,
+      is_locked: true,
+    })
+  );
+
+  const { error: upsertError } = await supabase
+    .from("branch_finance_categories")
+    .upsert(defaultRows, {
+      onConflict: "branch_id,name,type,scope",
+    });
+
+  if (upsertError) {
+    if (upsertError.code === "42703") {
+      throw new ApiError(
+        500,
+        "Finance scope columns are not migrated yet. Please run sql_code_folder/migrations/009_unified_scoped_library_finance.sql in Supabase."
+      );
+    }
+    throw new ApiError(
+      500,
+      upsertError.message || "Failed to ensure default library finance categories"
+    );
+  }
+
+  const { data: categories, error: fetchError } = await supabase
+    .from("branch_finance_categories")
+    .select("id, name, type, scope, is_locked")
+    .eq("branch_id", branchId)
+    .eq("scope", FINANCE_SCOPES.LIBRARY);
+
+  if (fetchError) {
+    throw new ApiError(
+      500,
+      fetchError.message || "Failed to fetch library finance categories"
+    );
+  }
+
+  const result = { categories: categories || [] };
+  return result;
+};
+
+const recordLibraryAutoFinanceEntryService = async ({
+  branchId,
+  systemCategoryKey,
+  amount,
+  personName,
+  personPhone,
+  note,
+  issueId,
+  memberId,
+  recordedBy,
+}) => {
+  const totalAmount = Number(amount);
+  if (!totalAmount || Number.isNaN(totalAmount) || totalAmount <= 0) {
+    return { entry: null };
+  }
+
+  const systemCategoryDef = LIBRARY_SYSTEM_FINANCE_CATEGORIES[systemCategoryKey];
+  if (!systemCategoryDef) {
+    throw new ApiError(400, "Invalid system library finance category");
+  }
+
+  const { categories } = await ensureLibraryDefaultCategoriesService(branchId);
+  const targetCategory = categories.find(
+    (cat) =>
+      cat.name === systemCategoryDef.name &&
+      cat.type === systemCategoryDef.type &&
+      cat.scope === FINANCE_SCOPES.LIBRARY
+  );
+
+  if (!targetCategory) {
+    throw new ApiError(
+      500,
+      "Required system library finance category could not be resolved"
+    );
+  }
+
+  const entryDate = new Date().toISOString();
+  const insertPayload = {
+    branch_id: branchId,
+    type: systemCategoryDef.type,
+    scope: FINANCE_SCOPES.LIBRARY,
+    is_system_locked: true,
+    library_issue_id: issueId || null,
+    amount: totalAmount,
+    total_amount: totalAmount,
+    paid_amount: totalAmount,
+    due_amount: 0,
+    payment_status: PAYMENT_STATUS.PAID,
+    category_id: targetCategory.id,
+    note: note?.trim() || "",
+    date: entryDate,
+    recorded_by: recordedBy,
+    person_name: personName?.trim() || "",
+    person_phone: personPhone?.trim() || "",
+    member_id: memberId || null,
+    salary_month: null,
+    details: [],
+  };
+
+  const { data: entry, error } = await supabase
+    .from("branch_finances")
+    .insert(insertPayload)
+    .select(
+      `
+      id, branch_id, type, scope, is_system_locked, library_issue_id, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
+      recorded_by:users!recorded_by(id, full_name, user_name, avatar),
+      category:branch_finance_categories!category_id(id, name, type, scope, is_locked),
+      member:branch_memberships!member_id(id, name, phone, serial_no)
+    `
+    )
+    .single();
+
+  if (error || !entry) {
+    throw new ApiError(
+      500,
+      error?.message || "Failed to record automatic library finance entry"
+    );
+  }
+
+  await supabase.from("branch_finance_payments").insert({
+    finance_id: entry.id,
+    branch_id: branchId,
+    amount: totalAmount,
+    payment_date: entry.date,
+    note: "System auto payment",
+    recorded_by: recordedBy,
+  });
+
+  const result = { entry: mapEntryWithDue(entry) };
+  return result;
+};
 
 // Helper to verify branch admin or moderator permissions or app administrator
 const requireBranchAdmin = async (branchId, userId, options = {}) => {
@@ -122,18 +296,30 @@ const mapEntryWithDue = (entry) => {
 };
 
 // GET CATEGORIES LIST FOR SELECT BOX
-const getCategoriesListService = async (branchId, userId) => {
+const getCategoriesListService = async (branchId, userId, queryParams = {}) => {
+  const scope = normalizeFinanceScope(queryParams.scope);
   const { isAdmin, isAppAdmin, isModerator, allowedCategoryIds } =
-    await requireBranchAdmin(branchId, userId);
+    await requireFinanceAccess(branchId, userId, scope);
+
+  if (scope === FINANCE_SCOPES.LIBRARY) {
+    await ensureLibraryDefaultCategoriesService(branchId);
+  }
 
   let query = supabase
     .from("branch_finance_categories")
-    .select("id, name, type")
+    .select("id, name, type, scope, is_locked")
     .eq("branch_id", branchId)
+    .eq("scope", scope)
+    .order("is_locked", { ascending: false })
     .order("name", { ascending: true });
 
-  // If requester is a moderator with restricted categories, filter the list
-  if (!isAdmin && !isAppAdmin && isModerator) {
+  // If requester is a moderator with restricted categories (MAIN scope only), filter the list
+  if (
+    scope === FINANCE_SCOPES.MAIN &&
+    !isAdmin &&
+    !isAppAdmin &&
+    isModerator
+  ) {
     if (allowedCategoryIds && allowedCategoryIds.length > 0) {
       query = query.in("id", allowedCategoryIds);
     }
@@ -145,17 +331,34 @@ const getCategoriesListService = async (branchId, userId) => {
     throw new ApiError(500, "Failed to fetch categories list");
   }
 
-  const result = { categories: categories || [] };
+  const enrichedCategories = (categories || []).map((cat) => ({
+    ...cat,
+    is_auto_only: isLibraryAutoOnlyCategory(cat, scope),
+  }));
+
+  const result = { categories: enrichedCategories };
   return result;
 };
 
 // CREATE A NEW CATEGORY FOR THE BRANCH
-const createCategoryService = async (branchId, userId, { name, type }) => {
+const createCategoryService = async (
+  branchId,
+  userId,
+  { name, type, scope: rawScope }
+) => {
+  const scope = normalizeFinanceScope(rawScope);
   const { isAdmin, isAppAdmin, isModerator, allowedCategoryIds } =
-    await requireBranchAdmin(branchId, userId, { requireBranchStaff: true });
+    await requireFinanceAccess(branchId, userId, scope, {
+      requireBranchStaff: true,
+    });
 
   // If a moderator is restricted to specific categories, they cannot create new categories
-  if (!isAdmin && !isAppAdmin && isModerator) {
+  if (
+    scope === FINANCE_SCOPES.MAIN &&
+    !isAdmin &&
+    !isAppAdmin &&
+    isModerator
+  ) {
     if (allowedCategoryIds && allowedCategoryIds.length > 0) {
       throw new ApiError(
         403,
@@ -177,11 +380,12 @@ const createCategoryService = async (branchId, userId, { name, type }) => {
     throw new ApiError(400, "Category name cannot be empty");
   }
 
-  // Check if category already exists for this branch
+  // Check if category already exists for this branch + scope
   const { data: existing, error: findError } = await supabase
     .from("branch_finance_categories")
     .select("id")
     .eq("branch_id", branchId)
+    .eq("scope", scope)
     .eq("type", type)
     .ilike("name", trimmedName)
     .maybeSingle();
@@ -203,8 +407,10 @@ const createCategoryService = async (branchId, userId, { name, type }) => {
       branch_id: branchId,
       name: trimmedName,
       type,
+      scope,
+      is_locked: false,
     })
-    .select()
+    .select("id, branch_id, name, type, scope, is_locked, created_at")
     .single();
 
   if (insertError || !newCategory) {
@@ -220,8 +426,11 @@ const createCategoryService = async (branchId, userId, { name, type }) => {
 
 // CREATE FINANCE ENTRY (WITH OPTIONAL DUE & PAYMENT STATUS)
 const createFinanceEntryService = async (branchId, userId, data) => {
+  const scope = normalizeFinanceScope(data.scope);
   const { isAdmin, isAppAdmin, isModerator, allowedCategoryIds } =
-    await requireBranchAdmin(branchId, userId, { requireBranchStaff: true });
+    await requireFinanceAccess(branchId, userId, scope, {
+      requireBranchStaff: true,
+    });
 
   const {
     type,
@@ -288,12 +497,13 @@ const createFinanceEntryService = async (branchId, userId, data) => {
     dueAmt = 0;
   }
 
-  // Verify category exists and matches type and branch
+  // Verify category exists and matches type, branch, and scope
   const { data: category, error: catError } = await supabase
     .from("branch_finance_categories")
-    .select("id, type")
+    .select("id, name, type, scope, is_locked")
     .eq("id", category_id)
     .eq("branch_id", branchId)
+    .eq("scope", scope)
     .maybeSingle();
 
   if (catError || !category) {
@@ -304,8 +514,20 @@ const createFinanceEntryService = async (branchId, userId, data) => {
     throw new ApiError(400, "Category type mismatch");
   }
 
-  // Verify permission for restricted moderators
-  if (!isAdmin && !isAppAdmin && isModerator) {
+  if (isLibraryAutoOnlyCategory(category, scope)) {
+    throw new ApiError(
+      403,
+      `"${category.name}" ক্যাটাগরিতে ম্যানুয়ালি এন্ট্রি করা যাবে না — এটি বই ইস্যু/ফেরত থেকে স্বয়ংক্রিয়ভাবে যুক্ত হয়।`
+    );
+  }
+
+  // Verify permission for restricted moderators (MAIN scope only)
+  if (
+    scope === FINANCE_SCOPES.MAIN &&
+    !isAdmin &&
+    !isAppAdmin &&
+    isModerator
+  ) {
     if (allowedCategoryIds && allowedCategoryIds.length > 0) {
       if (!allowedCategoryIds.includes(category_id)) {
         throw new ApiError(
@@ -331,10 +553,14 @@ const createFinanceEntryService = async (branchId, userId, data) => {
   }
 
   const finalMemberId = member_id || memberId || null;
+  const effectiveSalaryMonth =
+    scope === FINANCE_SCOPES.LIBRARY ? null : salary_month || null;
 
   const basePayload = {
     branch_id: branchId,
     type,
+    scope,
+    is_system_locked: false,
     amount: totalAmount,
     total_amount: totalAmount,
     paid_amount: paidAmt,
@@ -347,14 +573,14 @@ const createFinanceEntryService = async (branchId, userId, data) => {
     person_name: personName?.trim() || "",
     person_phone: personPhone?.trim() || "",
     member_id: finalMemberId,
-    salary_month: salary_month || null,
+    salary_month: effectiveSalaryMonth,
     details: details?.length > 0 ? details : [],
   };
 
   const selectColsWithDue = `
-    id, branch_id, type, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
+    id, branch_id, type, scope, is_system_locked, library_issue_id, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
     recorded_by:users!recorded_by(id, full_name, user_name, avatar),
-    category:branch_finance_categories!category_id(id, name, type),
+    category:branch_finance_categories!category_id(id, name, type, scope, is_locked),
     member:branch_memberships!member_id(id, name, phone, serial_no)
   `;
 
@@ -453,9 +679,7 @@ const createFinanceEntryService = async (branchId, userId, data) => {
 
 // RECORD PAYMENT / DUE COLLECTION ON A TRANSACTION
 const recordFinancePaymentService = async (branchId, userId, entryId, data) => {
-  await requireBranchAdmin(branchId, userId);
-
-  const { amount, date, note } = data;
+  const { amount, date, note, scope: rawScope } = data;
   const paymentAmount = Number(amount);
 
   if (isNaN(paymentAmount) || paymentAmount <= 0) {
@@ -466,7 +690,7 @@ const recordFinancePaymentService = async (branchId, userId, entryId, data) => {
   const { data: rawEntry, error: findError } = await supabase
     .from("branch_finances")
     .select(
-      "id, branch_id, type, amount, total_amount, paid_amount, due_amount, payment_status, recorded_by"
+      "id, branch_id, type, scope, is_system_locked, amount, total_amount, paid_amount, due_amount, payment_status, recorded_by"
     )
     .eq("id", entryId)
     .eq("branch_id", branchId)
@@ -486,9 +710,24 @@ const recordFinancePaymentService = async (branchId, userId, entryId, data) => {
     );
   }
 
-  const { isAppAdmin } = await requireBranchAdmin(branchId, userId, {
+  const entryScope = rawEntry.scope || FINANCE_SCOPES.MAIN;
+  if (rawScope !== undefined && normalizeFinanceScope(rawScope) !== entryScope) {
+    throw new ApiError(
+      404,
+      "Finance entry not found in the requested scope"
+    );
+  }
+
+  const { isAppAdmin } = await requireFinanceAccess(branchId, userId, entryScope, {
     requireBranchStaff: true,
   });
+
+  if (rawEntry.is_system_locked) {
+    throw new ApiError(
+      403,
+      "সিস্টেম অটো এন্ট্রিতে বকেয়া পরিবর্তন করা যাবে না"
+    );
+  }
 
   if (!isAppAdmin && rawEntry.recorded_by !== userId) {
     throw new ApiError(
@@ -554,9 +793,9 @@ const recordFinancePaymentService = async (branchId, userId, entryId, data) => {
     .eq("id", entryId)
     .select(
       `
-      id, branch_id, type, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
+      id, branch_id, type, scope, is_system_locked, library_issue_id, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
       recorded_by:users!recorded_by(id, full_name, user_name, avatar),
-      category:branch_finance_categories!category_id(id, name, type),
+      category:branch_finance_categories!category_id(id, name, type, scope, is_locked),
       member:branch_memberships!member_id(id, name, phone, serial_no)
     `
     )
@@ -592,8 +831,32 @@ const recordFinancePaymentService = async (branchId, userId, entryId, data) => {
 };
 
 // GET PAYMENT INSTALLMENTS HISTORY FOR A TRANSACTION
-const getFinancePaymentsService = async (branchId, userId, entryId) => {
-  await requireBranchAdmin(branchId, userId);
+const getFinancePaymentsService = async (
+  branchId,
+  userId,
+  entryId,
+  queryParams = {}
+) => {
+  const { data: entry, error: entryError } = await supabase
+    .from("branch_finances")
+    .select("id, scope")
+    .eq("id", entryId)
+    .eq("branch_id", branchId)
+    .maybeSingle();
+
+  if (entryError || !entry) {
+    throw new ApiError(404, "Finance entry not found");
+  }
+
+  const entryScope = entry.scope || FINANCE_SCOPES.MAIN;
+  if (
+    queryParams.scope !== undefined &&
+    normalizeFinanceScope(queryParams.scope) !== entryScope
+  ) {
+    throw new ApiError(404, "Finance entry not found in the requested scope");
+  }
+
+  await requireFinanceAccess(branchId, userId, entryScope);
 
   const { data: payments, error } = await supabase
     .from("branch_finance_payments")
@@ -622,12 +885,13 @@ const getFinancePaymentsService = async (branchId, userId, entryId) => {
 // GET FINANCE ENTRIES (Paginated, Filtered & with Due/Payment info)
 const getFinanceEntriesService = async (branchId, userId, query) => {
   const { member_id } = query;
+  const scope = normalizeFinanceScope(query.scope);
   let isAllowed = false;
   try {
-    await requireBranchAdmin(branchId, userId);
+    await requireFinanceAccess(branchId, userId, scope);
     isAllowed = true;
   } catch (err) {
-    if (member_id) {
+    if (scope === FINANCE_SCOPES.MAIN && member_id) {
       const { data: selfMem } = await supabase
         .from("branch_memberships")
         .select("id, user_id, branch_id")
@@ -656,9 +920,9 @@ const getFinanceEntriesService = async (branchId, userId, query) => {
   } = query;
 
   const selectColsWithDue = `
-    id, branch_id, type, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
+    id, branch_id, type, scope, is_system_locked, library_issue_id, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
     recorded_by:users!recorded_by(id, full_name, user_name, avatar),
-    category:branch_finance_categories!category_id(id, name, type),
+    category:branch_finance_categories!category_id(id, name, type, scope, is_locked),
     member:branch_memberships!member_id(id, name, phone, serial_no)
   `;
 
@@ -679,7 +943,8 @@ const getFinanceEntriesService = async (branchId, userId, query) => {
     let qb = supabase
       .from("branch_finances")
       .select(selectCols, { count: "exact" })
-      .eq("branch_id", branchId);
+      .eq("branch_id", branchId)
+      .eq("scope", scope);
 
     if (type === FINANCE_TYPES.INCOME || type === FINANCE_TYPES.EXPENSE) {
       qb = qb.eq("type", type);
@@ -757,8 +1022,9 @@ const getFinanceEntriesService = async (branchId, userId, query) => {
 };
 
 // GET FINANCE SUMMARY (Dashboard Overview with Cash, Due, Receivable & Payable)
-const getFinanceSummaryService = async (branchId, userId) => {
-  await requireBranchAdmin(branchId, userId);
+const getFinanceSummaryService = async (branchId, userId, queryParams = {}) => {
+  const scope = normalizeFinanceScope(queryParams.scope);
+  await requireFinanceAccess(branchId, userId, scope);
 
   // 1. Fetch overall summary data
   let overallData = null;
@@ -767,13 +1033,15 @@ const getFinanceSummaryService = async (branchId, userId) => {
     .select(
       "type, amount, total_amount, paid_amount, due_amount, payment_status, date"
     )
-    .eq("branch_id", branchId);
+    .eq("branch_id", branchId)
+    .eq("scope", scope);
 
   if (fullError && fullError.code === "42703") {
     const { data: basicData, error: basicError } = await supabase
       .from("branch_finances")
       .select("type, amount, date")
-      .eq("branch_id", branchId);
+      .eq("branch_id", branchId)
+      .eq("scope", scope);
     if (basicError) {
       throw new ApiError(500, "Failed to compute overall summary");
     }
@@ -817,6 +1085,7 @@ const getFinanceSummaryService = async (branchId, userId) => {
       "type, amount, total_amount, paid_amount, due_amount, payment_status, date, category:branch_finance_categories!category_id(name)"
     )
     .eq("branch_id", branchId)
+    .eq("scope", scope)
     .order("date", { ascending: false });
 
   if (txDueError && txDueError.code === "42703") {
@@ -826,6 +1095,7 @@ const getFinanceSummaryService = async (branchId, userId) => {
         "type, amount, date, category:branch_finance_categories!category_id(name)"
       )
       .eq("branch_id", branchId)
+      .eq("scope", scope)
       .order("date", { ascending: false });
     if (txBasicErr) {
       throw new ApiError(500, "Failed to compute monthly summaries");
@@ -930,7 +1200,8 @@ const getFinanceSummaryService = async (branchId, userId) => {
 
 // GET FINANCE CATEGORIES (Grouped Breakdown)
 const getFinanceCategoriesService = async (branchId, userId, query) => {
-  await requireBranchAdmin(branchId, userId);
+  const scope = normalizeFinanceScope(query.scope);
+  await requireFinanceAccess(branchId, userId, scope);
 
   const { type } = query;
 
@@ -939,10 +1210,11 @@ const getFinanceCategoriesService = async (branchId, userId, query) => {
     .select(
       `
       id, type, amount, total_amount, paid_amount, due_amount, payment_status, date,
-      category:branch_finance_categories!category_id(id, name, type)
+      category:branch_finance_categories!category_id(id, name, type, scope, is_locked)
     `
     )
-    .eq("branch_id", branchId);
+    .eq("branch_id", branchId)
+    .eq("scope", scope);
 
   if (type === FINANCE_TYPES.INCOME || type === FINANCE_TYPES.EXPENSE) {
     queryBuilder = queryBuilder.eq("type", type);
@@ -1010,6 +1282,7 @@ const getFinanceCategoriesService = async (branchId, userId, query) => {
           id: catId,
           category: catName,
           type: catType,
+          is_locked: Boolean(entry.category?.is_locked),
           income: 0,
           expense: 0,
           paid: 0,
@@ -1088,7 +1361,8 @@ const getFinanceCategoriesService = async (branchId, userId, query) => {
 
 // GET FINANCE MONTHLY EXPORT
 const getFinanceMonthExportService = async (branchId, userId, query) => {
-  await requireBranchAdmin(branchId, userId);
+  const scope = normalizeFinanceScope(query.scope);
+  await requireFinanceAccess(branchId, userId, scope);
 
   const year = Number(query.year);
   const month = Number(query.month);
@@ -1102,9 +1376,9 @@ const getFinanceMonthExportService = async (branchId, userId, query) => {
   }
 
   const selectCols = `
-    id, branch_id, type, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
+    id, branch_id, type, scope, is_system_locked, library_issue_id, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
     recorded_by:users!recorded_by(id, full_name, user_name, avatar),
-    category:branch_finance_categories!category_id(id, name, type),
+    category:branch_finance_categories!category_id(id, name, type, scope, is_locked),
     member:branch_memberships!member_id(id, name, phone, serial_no)
   `;
 
@@ -1112,6 +1386,7 @@ const getFinanceMonthExportService = async (branchId, userId, query) => {
     .from("branch_finances")
     .select(selectCols)
     .eq("branch_id", branchId)
+    .eq("scope", scope)
     .order("date", { ascending: true })
     .order("created_at", { ascending: true });
 
@@ -1196,14 +1471,11 @@ const updateFinanceEntryService = async (
   data,
   actionCode
 ) => {
-  const { isAdmin, isAppAdmin, isModerator, allowedCategoryIds, branch } =
-    await requireBranchAdmin(branchId, userId, { requireBranchStaff: true });
-
   // Check if entry exists for this branch
   const { data: existing, error: findError } = await supabase
     .from("branch_finances")
     .select(
-      "id, category_id, recorded_by, amount, total_amount, paid_amount, due_amount, payment_status"
+      "id, scope, is_system_locked, category_id, recorded_by, amount, total_amount, paid_amount, due_amount, payment_status"
     )
     .eq("id", entryId)
     .eq("branch_id", branchId)
@@ -1216,7 +1488,27 @@ const updateFinanceEntryService = async (
     );
   }
 
-  // Only the creator can edit this entry
+  const entryScope = existing.scope || FINANCE_SCOPES.MAIN;
+  if (
+    data?.scope !== undefined &&
+    normalizeFinanceScope(data.scope) !== entryScope
+  ) {
+    throw new ApiError(404, "Finance entry not found in the requested scope");
+  }
+
+  const { isAdmin, isAppAdmin, isModerator, allowedCategoryIds, branch } =
+    await requireFinanceAccess(branchId, userId, entryScope, {
+      requireBranchStaff: true,
+    });
+
+  if (existing.is_system_locked) {
+    throw new ApiError(
+      403,
+      "অটো তৈরি হওয়া জরিমানা/রিফান্ড এন্ট্রি এডিট করা যাবে না"
+    );
+  }
+
+  // Only the creator (or App Admin) can edit this entry
   if (!isAppAdmin && existing.recorded_by !== userId) {
     throw new ApiError(
       403,
@@ -1225,10 +1517,10 @@ const updateFinanceEntryService = async (
   }
 
   // Permission & Action Code Check:
-  // Branch Admin: Can edit directly (no code required).
-  // Moderator: Must provide the branch's finance_action_code.
-  if (!isAdmin) {
-    if (isModerator) {
+  // Branch Admin (or App Admin in LIBRARY): Can edit directly (no code required).
+  // Moderator (MAIN only): Must provide the branch's finance_action_code.
+  if (!isAdmin && !(entryScope === FINANCE_SCOPES.LIBRARY && isAppAdmin)) {
+    if (entryScope === FINANCE_SCOPES.MAIN && isModerator) {
       const requiredCode = branch?.finance_action_code || "1234";
       const providedCode =
         typeof actionCode === "string" ? actionCode.trim() : "";
@@ -1301,12 +1593,13 @@ const updateFinanceEntryService = async (
     status = PAYMENT_STATUS.PAID;
   }
 
-  // Verify category exists and matches type and branch
+  // Verify category exists and matches type, branch, and scope
   const { data: category, error: catError } = await supabase
     .from("branch_finance_categories")
-    .select("id, type")
+    .select("id, name, type, scope, is_locked")
     .eq("id", category_id)
     .eq("branch_id", branchId)
+    .eq("scope", entryScope)
     .maybeSingle();
 
   if (catError || !category) {
@@ -1317,8 +1610,20 @@ const updateFinanceEntryService = async (
     throw new ApiError(400, "Category type mismatch");
   }
 
-  // Verify permission for restricted moderators
-  if (!isAdmin && !isAppAdmin && isModerator) {
+  if (isLibraryAutoOnlyCategory(category, entryScope)) {
+    throw new ApiError(
+      403,
+      `"${category.name}" ক্যাটাগরিতে ম্যানুয়ালি এন্ট্রি করা যাবে না — এটি বই ইস্যু/ফেরত থেকে স্বয়ংক্রিয়ভাবে যুক্ত হয়।`
+    );
+  }
+
+  // Verify permission for restricted moderators (MAIN scope only)
+  if (
+    entryScope === FINANCE_SCOPES.MAIN &&
+    !isAdmin &&
+    !isAppAdmin &&
+    isModerator
+  ) {
     if (allowedCategoryIds && allowedCategoryIds.length > 0) {
       if (
         !allowedCategoryIds.includes(category_id) ||
@@ -1361,7 +1666,9 @@ const updateFinanceEntryService = async (
     details: details?.length > 0 ? details : [],
   };
 
-  if (salary_month !== undefined) {
+  if (entryScope === FINANCE_SCOPES.LIBRARY) {
+    updatePayload.salary_month = null;
+  } else if (salary_month !== undefined) {
     updatePayload.salary_month = salary_month || null;
   }
 
@@ -1370,9 +1677,9 @@ const updateFinanceEntryService = async (
   }
 
   const selectCols = `
-    id, branch_id, type, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
+    id, branch_id, type, scope, is_system_locked, library_issue_id, amount, total_amount, paid_amount, due_amount, payment_status, note, date, person_name, person_phone, member_id, salary_month, details, created_at,
     recorded_by:users!recorded_by(id, full_name, user_name, avatar),
-    category:branch_finance_categories!category_id(id, name, type),
+    category:branch_finance_categories!category_id(id, name, type, scope, is_locked),
     member:branch_memberships!member_id(id, name, phone, serial_no)
   `;
 
@@ -1461,14 +1768,12 @@ const deleteFinanceEntryService = async (
   branchId,
   userId,
   entryId,
-  actionCode
+  actionCode,
+  rawScope
 ) => {
-  const { isAdmin, isAppAdmin, isModerator, allowedCategoryIds, branch } =
-    await requireBranchAdmin(branchId, userId, { requireBranchStaff: true });
-
   const { data: entry, error: findError } = await supabase
     .from("branch_finances")
-    .select("id, recorded_by, category_id")
+    .select("id, scope, is_system_locked, recorded_by, category_id")
     .eq("id", entryId)
     .eq("branch_id", branchId)
     .maybeSingle();
@@ -1480,7 +1785,24 @@ const deleteFinanceEntryService = async (
     );
   }
 
-  // Only the creator can delete this entry
+  const entryScope = entry.scope || FINANCE_SCOPES.MAIN;
+  if (rawScope !== undefined && normalizeFinanceScope(rawScope) !== entryScope) {
+    throw new ApiError(404, "Finance entry not found in the requested scope");
+  }
+
+  const { isAdmin, isAppAdmin, isModerator, allowedCategoryIds, branch } =
+    await requireFinanceAccess(branchId, userId, entryScope, {
+      requireBranchStaff: true,
+    });
+
+  if (entry.is_system_locked) {
+    throw new ApiError(
+      403,
+      "অটো তৈরি হওয়া জরিমানা/রিফান্ড এন্ট্রি ডিলিট করা যাবে না"
+    );
+  }
+
+  // Only the creator (or App Admin) can delete this entry
   if (!isAppAdmin && entry.recorded_by !== userId) {
     throw new ApiError(
       403,
@@ -1488,8 +1810,13 @@ const deleteFinanceEntryService = async (
     );
   }
 
-  // Verify permission for restricted moderators
-  if (!isAdmin && !isAppAdmin && isModerator) {
+  // Verify permission for restricted moderators (MAIN scope only)
+  if (
+    entryScope === FINANCE_SCOPES.MAIN &&
+    !isAdmin &&
+    !isAppAdmin &&
+    isModerator
+  ) {
     if (allowedCategoryIds && allowedCategoryIds.length > 0) {
       if (!allowedCategoryIds.includes(entry.category_id)) {
         throw new ApiError(
@@ -1501,10 +1828,10 @@ const deleteFinanceEntryService = async (
   }
 
   // Permission & Action Code Check:
-  // Branch Admin: Can delete directly (no code required).
-  // Moderator: Must provide the branch's finance_action_code.
-  if (!isAdmin) {
-    if (isModerator) {
+  // Branch Admin (or App Admin in LIBRARY): Can delete directly (no code required).
+  // Moderator (MAIN only): Must provide the branch's finance_action_code.
+  if (!isAdmin && !(entryScope === FINANCE_SCOPES.LIBRARY && isAppAdmin)) {
+    if (entryScope === FINANCE_SCOPES.MAIN && isModerator) {
       const requiredCode = branch?.finance_action_code || "1234";
       const providedCode =
         typeof actionCode === "string" ? actionCode.trim() : "";
@@ -1581,6 +1908,8 @@ const updateBranchActionCodeService = async (branchId, userId, newCode) => {
 };
 
 const branchFinanceServices = {
+  ensureLibraryDefaultCategoriesService,
+  recordLibraryAutoFinanceEntryService,
   getCategoriesListService,
   createCategoryService,
   createFinanceEntryService,

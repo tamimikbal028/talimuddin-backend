@@ -297,78 +297,6 @@ const deleteIssue = AsyncHandler(async (req, res) => {
   return response;
 });
 
-const getFinances = AsyncHandler(async (req, res) => {
-  const { branchId } = req.params;
-  const userId = req.user.id;
-
-  const { finances, summary, pagination } =
-    await branchLibraryServices.getLibraryFinancesService(
-      branchId,
-      userId,
-      req.query
-    );
-
-  const response = res
-    .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        { finances, summary, pagination },
-        "Library finances fetched successfully"
-      )
-    );
-  return response;
-});
-
-const createFinance = AsyncHandler(async (req, res) => {
-  const { branchId } = req.params;
-  const userId = req.user.id;
-
-  const { finance } = await branchLibraryServices.createLibraryFinanceService(
-    branchId,
-    userId,
-    req.body
-  );
-
-  const response = res
-    .status(201)
-    .json(new ApiResponse(201, { finance }, "লাইব্রেরি হিসাব সংরক্ষণ করা হয়েছে"));
-  return response;
-});
-
-const updateFinance = AsyncHandler(async (req, res) => {
-  const { branchId, financeId } = req.params;
-  const userId = req.user.id;
-
-  const { finance } = await branchLibraryServices.updateLibraryFinanceService(
-    branchId,
-    userId,
-    financeId,
-    req.body
-  );
-
-  const response = res
-    .status(200)
-    .json(new ApiResponse(200, { finance }, "লাইব্রেরি হিসাব আপডেট করা হয়েছে"));
-  return response;
-});
-
-const deleteFinance = AsyncHandler(async (req, res) => {
-  const { branchId, financeId } = req.params;
-  const userId = req.user.id;
-
-  const { deleted } = await branchLibraryServices.deleteLibraryFinanceService(
-    branchId,
-    userId,
-    financeId
-  );
-
-  const response = res
-    .status(200)
-    .json(new ApiResponse(200, { deleted }, "লাইব্রেরি হিসাব ডিলিট করা হয়েছে"));
-  return response;
-});
-
 const branchLibraryControllers = {
   getCategories,
   createCategory,
@@ -387,10 +315,6 @@ const branchLibraryControllers = {
   collectIssueFine,
   returnIssue,
   deleteIssue,
-  getFinances,
-  createFinance,
-  updateFinance,
-  deleteFinance,
 };
 
 export default branchLibraryControllers;

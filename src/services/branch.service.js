@@ -4,6 +4,8 @@ import { BRANCH_TYPES } from "../constants/branch.js";
 import { USER_TYPES } from "../constants/user.js";
 import { getPaginationParams, buildPagination } from "../utils/Pagination.js";
 import { RequireBranchAdminOrAppAdmin } from "../utils/BranchPermissions.js";
+import { FINANCE_SCOPES } from "../constants/finance.js";
+import branchFinanceServices from "./branchFinance.service.js";
 
 // Helper to map DB branch row to frontend branch structure
 const mapBranchRow = (row) => {
@@ -110,6 +112,11 @@ const createBranchService = async (branchData, userId) => {
   if (branchError || !branchRow) {
     throw new ApiError(500, branchError?.message || "Failed to create branch");
   }
+
+  // Ensure the 3 permanent locked Library Finance categories exist for the new branch
+  await branchFinanceServices.ensureLibraryDefaultCategoriesService(
+    branchRow.id
+  );
 
   const branch = mapBranchRow(branchRow);
   return { branch };
@@ -1223,13 +1230,14 @@ const addBranchModeratorService = async (
     );
   }
 
-  // 4. Validate category IDs if provided
+  // 4. Validate category IDs if provided (MAIN finance scope only)
   let normalizedCategoryIds = null;
   if (Array.isArray(allowedCategoryIds) && allowedCategoryIds.length > 0) {
     const { data: validCategories, error: catErr } = await supabase
       .from("branch_finance_categories")
       .select("id")
       .eq("branch_id", branchId)
+      .eq("scope", FINANCE_SCOPES.MAIN)
       .in("id", allowedCategoryIds);
 
     if (
@@ -1410,13 +1418,14 @@ const updateBranchModeratorService = async (
     throw new ApiError(404, "Branch moderator not found or has been deleted");
   }
 
-  // 3. Validate category IDs if provided
+  // 3. Validate category IDs if provided (MAIN finance scope only)
   let normalizedCategoryIds = null;
   if (Array.isArray(allowedCategoryIds) && allowedCategoryIds.length > 0) {
     const { data: validCategories, error: catErr } = await supabase
       .from("branch_finance_categories")
       .select("id")
       .eq("branch_id", branchId)
+      .eq("scope", FINANCE_SCOPES.MAIN)
       .in("id", allowedCategoryIds);
 
     if (
@@ -1553,11 +1562,12 @@ const getBranchModeratorsService = async (branchId) => {
     moderators = mods || [];
   }
 
-  // Fetch branch categories to populate allowed_categories with names and types
+  // Fetch branch categories (MAIN finance scope only) to populate allowed_categories
   const { data: branchCategories } = await supabase
     .from("branch_finance_categories")
     .select("id, name, type")
-    .eq("branch_id", branchId);
+    .eq("branch_id", branchId)
+    .eq("scope", FINANCE_SCOPES.MAIN);
 
   const catMap = new Map((branchCategories || []).map((c) => [c.id, c]));
 
