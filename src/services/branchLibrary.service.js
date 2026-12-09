@@ -1,6 +1,7 @@
 import { supabase } from "../config/supabase.js";
 import { ApiError } from "../utils/ApiError.js";
 import { RequireBranchAdminOrAppAdmin } from "../utils/BranchPermissions.js";
+import { getPaginationParams, buildPagination } from "../utils/Pagination.js";
 import { LIBRARY_TABLES } from "../constants/library.js";
 
 const BOOK_SELECT_WITH_RELATIONS = `
@@ -252,12 +253,16 @@ const getBooksService = async (branchId, userId, queryParams = {}) => {
     "Only branch admins or app admins can access branch library"
   );
 
+  const { page, limit, from, to } = getPaginationParams({
+    page: queryParams.page,
+    limit: queryParams.limit || 20,
+  });
+
   let query = supabase
     .from(LIBRARY_TABLES.BOOKS)
-    .select(BOOK_SELECT_WITH_RELATIONS)
+    .select(BOOK_SELECT_WITH_RELATIONS, { count: "exact" })
     .eq("branch_id", branchId)
-    .eq("is_active", true)
-    .order("created_at", { ascending: false });
+    .eq("is_active", true);
 
   const categoryId =
     typeof queryParams.category_id === "string"
@@ -283,13 +288,22 @@ const getBooksService = async (branchId, userId, queryParams = {}) => {
     );
   }
 
-  const { data: rows, error } = await query;
+  const {
+    data: rows,
+    count,
+    error,
+  } = await query
+    .order("created_at", { ascending: false })
+    .range(from, to);
+
   if (error) {
     handleLibraryDbError(error, "Failed to fetch library books");
   }
 
   const books = (rows || []).map(normalizeBookRow);
-  return { books };
+  const pagination = buildPagination(page, limit, count ?? 0);
+  const result = { books, pagination };
+  return result;
 };
 
 const createBookService = async (branchId, userId, payload) => {

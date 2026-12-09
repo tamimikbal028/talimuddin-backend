@@ -108,7 +108,7 @@ const getBooks = AsyncHandler(async (req, res) => {
   const { branchId } = req.params;
   const userId = req.user.id;
 
-  const { books } = await branchLibraryServices.getBooksService(
+  const { books, pagination } = await branchLibraryServices.getBooksService(
     branchId,
     userId,
     req.query
@@ -116,7 +116,13 @@ const getBooks = AsyncHandler(async (req, res) => {
 
   const response = res
     .status(200)
-    .json(new ApiResponse(200, { books }, "Library books fetched successfully"));
+    .json(
+      new ApiResponse(
+        200,
+        { books, pagination },
+        "Library books fetched successfully"
+      )
+    );
   return response;
 });
 
