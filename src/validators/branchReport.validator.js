@@ -34,7 +34,8 @@ const upsertStudentReportSchema = Joi.object({
   surah_memorized: Joi.string().trim().max(500).allow("", null).default(""),
   dua: Joi.string().trim().max(150).allow("", null).default(""),
   book_id: Joi.string().uuid().allow(null, "").optional().default(null),
-  book_reading: Joi.string().trim().max(200).allow("", null).default(""),
+  book_ids: Joi.array().items(Joi.string().uuid()).max(50).optional().default([]),
+  book_reading: Joi.string().trim().max(1000).allow("", null).default(""),
   remarks: Joi.string().trim().max(500).allow("", null).default(""),
 });
 

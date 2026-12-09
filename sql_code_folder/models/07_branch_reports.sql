@@ -13,6 +13,7 @@ create table if not exists public.branch_student_reports (
   surah_memorized text not null default '',
   dua text not null default '',
   book_id uuid references public.branch_library_books(id) on delete set null,
+  book_ids jsonb not null default '[]'::jsonb,
   book_reading text not null default '',
   remarks text not null default '',
   created_by uuid not null references public.users(id) on delete restrict,

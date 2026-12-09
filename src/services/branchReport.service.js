@@ -8,39 +8,96 @@ const handleReportTableError = (error, fallbackMessage) => {
   if (error?.code === "42P01" || error?.code === "42703") {
     throw new ApiError(
       500,
-      "Report table is not up to date in the database. Please run sql_code_folder/migrations/002_add_branch_library_and_reports.sql in Supabase."
+      "Report table is not up to date in the database. Please run sql_code_folder/migrations/005_add_multiple_books_to_student_reports.sql in Supabase."
     );
   }
   throw new ApiError(500, error?.message || fallbackMessage);
 };
 
-const resolveBookReading = async (branchId, bookId, fallbackTitle) => {
-  if (!bookId) {
+const resolveBooksReading = async (
+  branchId,
+  rawBookIds,
+  legacyBookId,
+  fallbackTitle
+) => {
+  const inputIds = Array.isArray(rawBookIds) && rawBookIds.length > 0
+    ? rawBookIds
+    : legacyBookId
+      ? [legacyBookId]
+      : [];
+
+  const uniqueIds = [...new Set(inputIds.filter(Boolean))];
+  if (uniqueIds.length === 0) {
     return {
-      resolvedBookId: null,
-      resolvedBookTitle: (fallbackTitle || "").trim(),
+      resolvedBookIds: [],
+      resolvedPrimaryBookId: null,
+      resolvedBookReading: (fallbackTitle || "").trim(),
     };
   }
 
-  const { data: book, error } = await supabase
+  const { data: books, error } = await supabase
     .from(LIBRARY_TABLES.BOOKS)
     .select("id, title")
-    .eq("id", bookId)
     .eq("branch_id", branchId)
-    .maybeSingle();
+    .in("id", uniqueIds);
 
   if (error) {
-    handleReportTableError(error, "Failed to verify library book");
+    handleReportTableError(error, "Failed to verify library books");
   }
 
-  if (!book) {
+  const bookMap = new Map((books || []).map((b) => [b.id, b.title]));
+  const missing = uniqueIds.find((id) => !bookMap.has(id));
+  if (missing) {
     throw new ApiError(404, "Selected library book not found in this branch");
   }
 
+  const orderedTitles = uniqueIds.map((id) => bookMap.get(id)).filter(Boolean);
+
   return {
-    resolvedBookId: book.id,
-    resolvedBookTitle: book.title,
+    resolvedBookIds: uniqueIds,
+    resolvedPrimaryBookId: uniqueIds[0] || null,
+    resolvedBookReading: orderedTitles.join(", "),
   };
+};
+
+const attachBooksToReports = async (branchId, rows) => {
+  const reportList = Array.isArray(rows) ? rows : [];
+  if (reportList.length === 0) return [];
+
+  const allIds = new Set();
+  reportList.forEach((r) => {
+    const ids = Array.isArray(r.book_ids) && r.book_ids.length > 0
+      ? r.book_ids
+      : r.book_id
+        ? [r.book_id]
+        : [];
+    ids.forEach((id) => id && allIds.add(id));
+  });
+
+  let bookById = new Map();
+  if (allIds.size > 0) {
+    const { data: bookRows } = await supabase
+      .from(LIBRARY_TABLES.BOOKS)
+      .select("id, title, author")
+      .eq("branch_id", branchId)
+      .in("id", Array.from(allIds));
+
+    bookById = new Map((bookRows || []).map((b) => [b.id, b]));
+  }
+
+  return reportList.map((r) => {
+    const ids = Array.isArray(r.book_ids) && r.book_ids.length > 0
+      ? r.book_ids
+      : r.book_id
+        ? [r.book_id]
+        : [];
+    const books = ids.map((id) => bookById.get(id)).filter(Boolean);
+    return {
+      ...r,
+      book_ids: ids,
+      books,
+    };
+  });
 };
 
 const upsertStudentMonthlyReportService = async (branchId, userId, payload) => {
@@ -65,11 +122,13 @@ const upsertStudentMonthlyReportService = async (branchId, userId, payload) => {
     throw new ApiError(404, "Student not found in this branch");
   }
 
-  const { resolvedBookId, resolvedBookTitle } = await resolveBookReading(
-    branchId,
-    payload.book_id || null,
-    payload.book_reading
-  );
+  const { resolvedBookIds, resolvedPrimaryBookId, resolvedBookReading } =
+    await resolveBooksReading(
+      branchId,
+      payload.book_ids,
+      payload.book_id || null,
+      payload.book_reading
+    );
 
   const { data: existingReport, error: existingErr } = await supabase
     .from(REPORT_TABLES.STUDENT_REPORTS)
@@ -93,8 +152,9 @@ const upsertStudentMonthlyReportService = async (branchId, userId, payload) => {
     qaida_quran: (payload.qaida_quran || "").trim(),
     surah_memorized: (payload.surah_memorized || "").trim(),
     dua: (payload.dua || "").trim(),
-    book_id: resolvedBookId,
-    book_reading: resolvedBookTitle,
+    book_id: resolvedPrimaryBookId,
+    book_ids: resolvedBookIds,
+    book_reading: resolvedBookReading,
     remarks: (payload.remarks || "").trim(),
     created_by: existingReport?.created_by || userId,
     updated_by: userId,
@@ -136,7 +196,8 @@ const upsertStudentMonthlyReportService = async (branchId, userId, payload) => {
     savedReport = inserted;
   }
 
-  const result = { report: savedReport };
+  const enriched = await attachBooksToReports(branchId, [savedReport]);
+  const result = { report: enriched[0] };
   return result;
 };
 
@@ -164,7 +225,7 @@ const getStudentReportHistoryService = async (branchId, userId, memberId) => {
     handleReportTableError(error, "Failed to fetch student report history");
   }
 
-  const reports = rows || [];
+  const reports = await attachBooksToReports(branchId, rows || []);
   const result = { reports };
   return result;
 };
