@@ -1046,10 +1046,7 @@ const returnIssueService = async (branchId, userId, issueId, payload = {}) => {
   if (wasLost) {
     if (issueRow.fine_status === LIBRARY_FINE_STATUS.UNPAID) {
       nextFineStatus = LIBRARY_FINE_STATUS.WAIVED;
-    } else if (
-      issueRow.fine_status === LIBRARY_FINE_STATUS.PAID &&
-      payload.refund_fine
-    ) {
+    } else if (issueRow.fine_status === LIBRARY_FINE_STATUS.PAID) {
       nextFineStatus = LIBRARY_FINE_STATUS.REFUNDED;
     }
   }

@@ -158,7 +158,6 @@ const collectIssueFineSchema = Joi.object({
 });
 
 const returnBookIssueSchema = Joi.object({
-  refund_fine: Joi.boolean().optional().default(false),
   notes: Joi.string()
     .trim()
     .max(LIBRARY_LIMITS.MAX_NOTES_LENGTH)
