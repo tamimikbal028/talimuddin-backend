@@ -80,7 +80,7 @@ create index if not exists idx_branch_finance_payments_branch_id
 create index if not exists idx_branch_finance_payments_date
   on public.branch_finance_payments (payment_date);
 
--- Auto-seed 3 permanent locked Library finance categories per branch
+-- Auto-seed 5 permanent locked Library finance categories per branch
 create or replace function public.seed_branch_library_finance_categories(p_branch_id uuid)
 returns void
 language plpgsql
@@ -90,6 +90,8 @@ begin
   values
     (p_branch_id, 'জরিমানা আদায়', 'INCOME'::public.finance_type, 'LIBRARY', true),
     (p_branch_id, 'ডোনেশন', 'INCOME'::public.finance_type, 'LIBRARY', true),
+    (p_branch_id, 'বই বিক্রি', 'INCOME'::public.finance_type, 'LIBRARY', true),
+    (p_branch_id, 'বই ক্রয়', 'EXPENSE'::public.finance_type, 'LIBRARY', true),
     (p_branch_id, 'জরিমানা ফেরত', 'EXPENSE'::public.finance_type, 'LIBRARY', true)
   on conflict on constraint branch_finance_categories_branch_name_type_scope_unique
   do update set is_locked = true;

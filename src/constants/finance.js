@@ -29,6 +29,20 @@ export const LIBRARY_SYSTEM_FINANCE_CATEGORIES = {
     is_locked: true,
     is_auto_only: false,
   },
+  BOOK_SALE: {
+    name: "বই বিক্রি",
+    type: FINANCE_TYPES.INCOME,
+    scope: FINANCE_SCOPES.LIBRARY,
+    is_locked: true,
+    is_auto_only: false,
+  },
+  BOOK_PURCHASE: {
+    name: "বই ক্রয়",
+    type: FINANCE_TYPES.EXPENSE,
+    scope: FINANCE_SCOPES.LIBRARY,
+    is_locked: true,
+    is_auto_only: false,
+  },
   FINE_REFUND: {
     name: "জরিমানা ফেরত",
     type: FINANCE_TYPES.EXPENSE,
