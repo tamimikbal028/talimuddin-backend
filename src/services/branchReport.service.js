@@ -4,14 +4,149 @@ import { RequireBranchAdminOrAppAdmin } from "../utils/BranchPermissions.js";
 import { REPORT_TABLES } from "../constants/report.js";
 import { LIBRARY_TABLES } from "../constants/library.js";
 
-const handleReportTableError = (error, fallbackMessage) => {
+const REPORT_SELECT_WITH_RELATIONS = `
+  *,
+  book:branch_library_books!book_id(id, title, author),
+  qaida_quran_level:branch_qaida_quran_levels!qaida_quran_level_id(id, name),
+  dua_level:branch_dua_levels!dua_level_id(id, name)
+`;
+
+const handleReportTableError = (error, fallbackMessage, duplicateMessage) => {
   if (error?.code === "42P01" || error?.code === "42703") {
     throw new ApiError(
       500,
-      "Report table is not up to date in the database. Please run sql_code_folder/migrations/005_add_multiple_books_to_student_reports.sql in Supabase."
+      "Report tables or columns are not up to date in the database. Please run sql_code_folder/migrations/006_add_branch_report_levels.sql in Supabase."
+    );
+  }
+  if (error?.code === "23505") {
+    throw new ApiError(
+      409,
+      duplicateMessage || "এই নামের লেভেল ইতোমধ্যেই এই শাখায় আছে"
     );
   }
   throw new ApiError(500, error?.message || fallbackMessage);
+};
+
+// Shared helpers for branch-scoped report level tables (Kaida/Quran & Dua)
+const listBranchLevels = async (tableName, branchId, userId, entityLabel) => {
+  await RequireBranchAdminOrAppAdmin(
+    branchId,
+    userId,
+    `Only branch admins or app admins can access branch ${entityLabel}`
+  );
+
+  const { data: rows, error } = await supabase
+    .from(tableName)
+    .select("*")
+    .eq("branch_id", branchId)
+    .order("name", { ascending: true });
+
+  if (error) {
+    handleReportTableError(error, `Failed to fetch ${entityLabel}`);
+  }
+
+  return rows || [];
+};
+
+const createBranchLevel = async (
+  tableName,
+  branchId,
+  userId,
+  name,
+  duplicateMessage,
+  entityLabel
+) => {
+  await RequireBranchAdminOrAppAdmin(
+    branchId,
+    userId,
+    `Only branch admins or app admins can create branch ${entityLabel}`
+  );
+
+  const { data: row, error } = await supabase
+    .from(tableName)
+    .insert({
+      branch_id: branchId,
+      name: name.trim(),
+      created_by: userId,
+    })
+    .select("*")
+    .single();
+
+  if (error) {
+    handleReportTableError(
+      error,
+      `Failed to create ${entityLabel}`,
+      duplicateMessage
+    );
+  }
+
+  return row;
+};
+
+const deleteBranchLevel = async (
+  tableName,
+  branchId,
+  userId,
+  levelId,
+  notFoundMessage,
+  entityLabel
+) => {
+  await RequireBranchAdminOrAppAdmin(
+    branchId,
+    userId,
+    `Only branch admins or app admins can delete branch ${entityLabel}`
+  );
+
+  const { data: deletedRow, error } = await supabase
+    .from(tableName)
+    .delete()
+    .eq("id", levelId)
+    .eq("branch_id", branchId)
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    handleReportTableError(error, `Failed to delete ${entityLabel}`);
+  }
+  if (!deletedRow) {
+    throw new ApiError(404, notFoundMessage);
+  }
+
+  return true;
+};
+
+const resolveBranchLevelId = async (
+  tableName,
+  branchId,
+  levelId,
+  fallbackText,
+  notFoundMessage
+) => {
+  if (!levelId) {
+    return {
+      resolvedLevelId: null,
+      resolvedLevelName: (fallbackText || "").trim(),
+    };
+  }
+
+  const { data: levelRow, error } = await supabase
+    .from(tableName)
+    .select("id, name")
+    .eq("id", levelId)
+    .eq("branch_id", branchId)
+    .maybeSingle();
+
+  if (error) {
+    handleReportTableError(error, "Failed to verify branch report level");
+  }
+  if (!levelRow) {
+    throw new ApiError(404, notFoundMessage);
+  }
+
+  return {
+    resolvedLevelId: levelRow.id,
+    resolvedLevelName: levelRow.name,
+  };
 };
 
 const resolveBooksReading = async (
@@ -20,11 +155,12 @@ const resolveBooksReading = async (
   legacyBookId,
   fallbackTitle
 ) => {
-  const inputIds = Array.isArray(rawBookIds) && rawBookIds.length > 0
-    ? rawBookIds
-    : legacyBookId
-      ? [legacyBookId]
-      : [];
+  const inputIds =
+    Array.isArray(rawBookIds) && rawBookIds.length > 0
+      ? rawBookIds
+      : legacyBookId
+        ? [legacyBookId]
+        : [];
 
   const uniqueIds = [...new Set(inputIds.filter(Boolean))];
   if (uniqueIds.length === 0) {
@@ -66,11 +202,12 @@ const attachBooksToReports = async (branchId, rows) => {
 
   const allIds = new Set();
   reportList.forEach((r) => {
-    const ids = Array.isArray(r.book_ids) && r.book_ids.length > 0
-      ? r.book_ids
-      : r.book_id
-        ? [r.book_id]
-        : [];
+    const ids =
+      Array.isArray(r.book_ids) && r.book_ids.length > 0
+        ? r.book_ids
+        : r.book_id
+          ? [r.book_id]
+          : [];
     ids.forEach((id) => id && allIds.add(id));
   });
 
@@ -86,18 +223,97 @@ const attachBooksToReports = async (branchId, rows) => {
   }
 
   return reportList.map((r) => {
-    const ids = Array.isArray(r.book_ids) && r.book_ids.length > 0
-      ? r.book_ids
-      : r.book_id
-        ? [r.book_id]
-        : [];
+    const ids =
+      Array.isArray(r.book_ids) && r.book_ids.length > 0
+        ? r.book_ids
+        : r.book_id
+          ? [r.book_id]
+          : [];
     const books = ids.map((id) => bookById.get(id)).filter(Boolean);
     return {
       ...r,
+      qaida_quran: r.qaida_quran_level?.name || r.qaida_quran || "",
+      dua: r.dua_level?.name || r.dua || "",
       book_ids: ids,
       books,
     };
   });
+};
+
+// Kaida / Quran Levels
+const getQaidaQuranLevelsService = async (branchId, userId) => {
+  const levels = await listBranchLevels(
+    REPORT_TABLES.QAIDA_QURAN_LEVELS,
+    branchId,
+    userId,
+    "qaida/quran levels"
+  );
+  const result = { levels };
+  return result;
+};
+
+const createQaidaQuranLevelService = async (branchId, userId, payload) => {
+  const level = await createBranchLevel(
+    REPORT_TABLES.QAIDA_QURAN_LEVELS,
+    branchId,
+    userId,
+    payload.name,
+    "এই নামের কায়দা/কুরআন লেভেল ইতোমধ্যেই আছে",
+    "qaida/quran level"
+  );
+  const result = { level };
+  return result;
+};
+
+const deleteQaidaQuranLevelService = async (branchId, userId, levelId) => {
+  const deleted = await deleteBranchLevel(
+    REPORT_TABLES.QAIDA_QURAN_LEVELS,
+    branchId,
+    userId,
+    levelId,
+    "কায়দা/কুরআন লেভেল পাওয়া যায়নি",
+    "qaida/quran level"
+  );
+  const result = { deleted };
+  return result;
+};
+
+// Dua Levels
+const getDuaLevelsService = async (branchId, userId) => {
+  const levels = await listBranchLevels(
+    REPORT_TABLES.DUA_LEVELS,
+    branchId,
+    userId,
+    "dua levels"
+  );
+  const result = { levels };
+  return result;
+};
+
+const createDuaLevelService = async (branchId, userId, payload) => {
+  const level = await createBranchLevel(
+    REPORT_TABLES.DUA_LEVELS,
+    branchId,
+    userId,
+    payload.name,
+    "এই নামের দুআ লেভেল ইতোমধ্যেই আছে",
+    "dua level"
+  );
+  const result = { level };
+  return result;
+};
+
+const deleteDuaLevelService = async (branchId, userId, levelId) => {
+  const deleted = await deleteBranchLevel(
+    REPORT_TABLES.DUA_LEVELS,
+    branchId,
+    userId,
+    levelId,
+    "দুআ লেভেল পাওয়া যায়নি",
+    "dua level"
+  );
+  const result = { deleted };
+  return result;
 };
 
 const upsertStudentMonthlyReportService = async (branchId, userId, payload) => {
@@ -122,13 +338,28 @@ const upsertStudentMonthlyReportService = async (branchId, userId, payload) => {
     throw new ApiError(404, "Student not found in this branch");
   }
 
-  const { resolvedBookIds, resolvedPrimaryBookId, resolvedBookReading } =
-    await resolveBooksReading(
+  const [qaidaResolution, duaResolution, bookResolution] = await Promise.all([
+    resolveBranchLevelId(
+      REPORT_TABLES.QAIDA_QURAN_LEVELS,
+      branchId,
+      payload.qaida_quran_level_id || null,
+      payload.qaida_quran,
+      "নির্বাচিত কায়দা/কুরআন লেভেল এই শাখায় পাওয়া যায়নি"
+    ),
+    resolveBranchLevelId(
+      REPORT_TABLES.DUA_LEVELS,
+      branchId,
+      payload.dua_level_id || null,
+      payload.dua,
+      "নির্বাচিত দুআ লেভেল এই শাখায় পাওয়া যায়নি"
+    ),
+    resolveBooksReading(
       branchId,
       payload.book_ids,
       payload.book_id || null,
       payload.book_reading
-    );
+    ),
+  ]);
 
   const { data: existingReport, error: existingErr } = await supabase
     .from(REPORT_TABLES.STUDENT_REPORTS)
@@ -149,12 +380,14 @@ const upsertStudentMonthlyReportService = async (branchId, userId, payload) => {
     report_year: reportYear,
     report_month: reportMonth,
     attendance: (payload.attendance || "").trim(),
-    qaida_quran: (payload.qaida_quran || "").trim(),
+    qaida_quran_level_id: qaidaResolution.resolvedLevelId,
+    qaida_quran: qaidaResolution.resolvedLevelName,
     surah_memorized: (payload.surah_memorized || "").trim(),
-    dua: (payload.dua || "").trim(),
-    book_id: resolvedPrimaryBookId,
-    book_ids: resolvedBookIds,
-    book_reading: resolvedBookReading,
+    dua_level_id: duaResolution.resolvedLevelId,
+    dua: duaResolution.resolvedLevelName,
+    book_id: bookResolution.resolvedPrimaryBookId,
+    book_ids: bookResolution.resolvedBookIds,
+    book_reading: bookResolution.resolvedBookReading,
     remarks: (payload.remarks || "").trim(),
     created_by: existingReport?.created_by || userId,
     updated_by: userId,
@@ -166,12 +399,7 @@ const upsertStudentMonthlyReportService = async (branchId, userId, payload) => {
       .from(REPORT_TABLES.STUDENT_REPORTS)
       .update(reportPayload)
       .eq("id", existingReport.id)
-      .select(
-        `
-        *,
-        book:branch_library_books!book_id(id, title, author)
-      `
-      )
+      .select(REPORT_SELECT_WITH_RELATIONS)
       .single();
 
     if (updateErr) {
@@ -182,12 +410,7 @@ const upsertStudentMonthlyReportService = async (branchId, userId, payload) => {
     const { data: inserted, error: insertErr } = await supabase
       .from(REPORT_TABLES.STUDENT_REPORTS)
       .insert(reportPayload)
-      .select(
-        `
-        *,
-        book:branch_library_books!book_id(id, title, author)
-      `
-      )
+      .select(REPORT_SELECT_WITH_RELATIONS)
       .single();
 
     if (insertErr) {
@@ -210,12 +433,7 @@ const getStudentReportHistoryService = async (branchId, userId, memberId) => {
 
   const { data: rows, error } = await supabase
     .from(REPORT_TABLES.STUDENT_REPORTS)
-    .select(
-      `
-      *,
-      book:branch_library_books!book_id(id, title, author)
-    `
-    )
+    .select(REPORT_SELECT_WITH_RELATIONS)
     .eq("branch_id", branchId)
     .eq("member_id", memberId)
     .order("report_year", { ascending: false })
@@ -258,12 +476,21 @@ const deleteStudentMonthlyReportService = async (
   if (deleteErr) {
     handleReportTableError(deleteErr, "Failed to delete student report");
   }
+  if (!deletedRow) {
+    throw new ApiError(404, "Student monthly report not found");
+  }
 
-  const result = { deleted: Boolean(deletedRow) };
+  const result = { deleted: true };
   return result;
 };
 
 const branchReportServices = {
+  getQaidaQuranLevelsService,
+  createQaidaQuranLevelService,
+  deleteQaidaQuranLevelService,
+  getDuaLevelsService,
+  createDuaLevelService,
+  deleteDuaLevelService,
   upsertStudentMonthlyReportService,
   getStudentReportHistoryService,
   deleteStudentMonthlyReportService,

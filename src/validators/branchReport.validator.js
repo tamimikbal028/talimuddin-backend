@@ -19,6 +19,19 @@ const reportPeriodQuerySchema = Joi.object({
   }),
 });
 
+const createReportLevelSchema = Joi.object({
+  name: Joi.string()
+    .trim()
+    .min(1)
+    .max(REPORT_LIMITS.MAX_LEVEL_LENGTH)
+    .required()
+    .messages({
+      "any.required": "লেভেলের নাম আবশ্যক",
+      "string.empty": "লেভেলের নাম খালি রাখা যাবে না",
+      "string.max": "লেভেলের নাম ১৫০ অক্ষরের বেশি হতে পারবে না",
+    }),
+});
+
 const upsertStudentReportSchema = Joi.object({
   member_id: Joi.string().uuid().required().messages({
     "any.required": "শিক্ষার্থী নির্বাচন আবশ্যক",
@@ -30,13 +43,19 @@ const upsertStudentReportSchema = Joi.object({
     .required(),
   report_month: Joi.number().integer().min(1).max(12).required(),
   attendance: Joi.string().trim().max(50).allow("", null).default(""),
-  qaida_quran: Joi.string().trim().max(150).allow("", null).default(""),
+  qaida_quran_level_id: Joi.string().uuid().allow(null, "").optional().default(null),
+  qaida_quran: Joi.string().trim().max(REPORT_LIMITS.MAX_LEVEL_LENGTH).allow("", null).default(""),
   surah_memorized: Joi.string().trim().max(500).allow("", null).default(""),
-  dua: Joi.string().trim().max(150).allow("", null).default(""),
+  dua_level_id: Joi.string().uuid().allow(null, "").optional().default(null),
+  dua: Joi.string().trim().max(REPORT_LIMITS.MAX_LEVEL_LENGTH).allow("", null).default(""),
   book_id: Joi.string().uuid().allow(null, "").optional().default(null),
   book_ids: Joi.array().items(Joi.string().uuid()).max(50).optional().default([]),
   book_reading: Joi.string().trim().max(1000).allow("", null).default(""),
   remarks: Joi.string().trim().max(500).allow("", null).default(""),
 });
 
-export { reportPeriodQuerySchema, upsertStudentReportSchema };
+export {
+  reportPeriodQuerySchema,
+  createReportLevelSchema,
+  upsertStudentReportSchema,
+};

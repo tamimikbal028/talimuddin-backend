@@ -12,6 +12,8 @@ alter table public.notices enable row level security;
 alter table public.branch_library_categories enable row level security;
 alter table public.branch_library_authors enable row level security;
 alter table public.branch_library_books enable row level security;
+alter table public.branch_qaida_quran_levels enable row level security;
+alter table public.branch_dua_levels enable row level security;
 alter table public.branch_student_reports enable row level security;
 
 grant usage on schema public to authenticated;
