@@ -2,9 +2,13 @@ import { Router } from "express";
 import { verifyJWT } from "../middlewares/auth.middleware.js";
 import { validate } from "../middlewares/validate.middleware.js";
 import {
-  createLibraryCategorySchema,
-  createLibraryAuthorSchema,
+  collectIssueFineSchema,
+  createBookIssueSchema,
   createBookSchema,
+  createLibraryAuthorSchema,
+  createLibraryCategorySchema,
+  markBookLostSchema,
+  returnBookIssueSchema,
   updateBookSchema,
 } from "../validators/branchLibrary.validator.js";
 import branchLibraryControllers from "../controllers/branchLibrary.controller.js";
@@ -12,6 +16,8 @@ import branchLibraryControllers from "../controllers/branchLibrary.controller.js
 const router = Router({ mergeParams: true });
 
 router.use(verifyJWT);
+
+router.get("/summary", branchLibraryControllers.getLibrarySummary);
 
 router
   .route("/categories")
@@ -46,5 +52,33 @@ router
   .route("/books/:bookId")
   .patch(validate(updateBookSchema), branchLibraryControllers.updateBook)
   .delete(branchLibraryControllers.deleteBook);
+
+router
+  .route("/issues")
+  .get(branchLibraryControllers.getIssues)
+  .post(validate(createBookIssueSchema), branchLibraryControllers.createIssue);
+
+router
+  .route("/issues/:issueId/return")
+  .patch(
+    validate(returnBookIssueSchema),
+    branchLibraryControllers.returnIssue
+  );
+
+router
+  .route("/issues/:issueId/lost")
+  .patch(
+    validate(markBookLostSchema),
+    branchLibraryControllers.markIssueLost
+  );
+
+router
+  .route("/issues/:issueId/collect-fine")
+  .patch(
+    validate(collectIssueFineSchema),
+    branchLibraryControllers.collectIssueFine
+  );
+
+router.route("/issues/:issueId").delete(branchLibraryControllers.deleteIssue);
 
 export default router;

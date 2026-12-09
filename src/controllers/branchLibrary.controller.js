@@ -51,7 +51,7 @@ const deleteCategory = AsyncHandler(async (req, res) => {
 
   const response = res
     .status(200)
-    .json(new ApiResponse(200, { deleted }, "ক্যাটাগরি মুছে ফেলা হয়েছে"));
+    .json(new ApiResponse(200, { deleted }, "ক্যাটাগরি ডিলিট করা হয়েছে"));
   return response;
 });
 
@@ -100,7 +100,24 @@ const deleteAuthor = AsyncHandler(async (req, res) => {
 
   const response = res
     .status(200)
-    .json(new ApiResponse(200, { deleted }, "লেখক মুছে ফেলা হয়েছে"));
+    .json(new ApiResponse(200, { deleted }, "লেখক ডিলিট করা হয়েছে"));
+  return response;
+});
+
+const getLibrarySummary = AsyncHandler(async (req, res) => {
+  const { branchId } = req.params;
+  const userId = req.user.id;
+
+  const { summary } = await branchLibraryServices.getLibrarySummaryService(
+    branchId,
+    userId
+  );
+
+  const response = res
+    .status(200)
+    .json(
+      new ApiResponse(200, { summary }, "Library summary fetched successfully")
+    );
   return response;
 });
 
@@ -171,7 +188,112 @@ const deleteBook = AsyncHandler(async (req, res) => {
 
   const response = res
     .status(200)
-    .json(new ApiResponse(200, { deleted }, "বই মুছে ফেলা হয়েছে"));
+    .json(new ApiResponse(200, { deleted }, "বই ডিলিট করা হয়েছে"));
+  return response;
+});
+
+const getIssues = AsyncHandler(async (req, res) => {
+  const { branchId } = req.params;
+  const userId = req.user.id;
+
+  const { issues, pagination } = await branchLibraryServices.getIssuesService(
+    branchId,
+    userId,
+    req.query
+  );
+
+  const response = res
+    .status(200)
+    .json(
+      new ApiResponse(
+        200,
+        { issues, pagination },
+        "Library issues fetched successfully"
+      )
+    );
+  return response;
+});
+
+const createIssue = AsyncHandler(async (req, res) => {
+  const { branchId } = req.params;
+  const userId = req.user.id;
+
+  const { issue } = await branchLibraryServices.createIssueService(
+    branchId,
+    userId,
+    req.body
+  );
+
+  const response = res
+    .status(201)
+    .json(new ApiResponse(201, { issue }, "বই সফলভাবে ইস্যু করা হয়েছে"));
+  return response;
+});
+
+const markIssueLost = AsyncHandler(async (req, res) => {
+  const { branchId, issueId } = req.params;
+  const userId = req.user.id;
+
+  const { issue } = await branchLibraryServices.markIssueLostService(
+    branchId,
+    userId,
+    issueId,
+    req.body
+  );
+
+  const response = res
+    .status(200)
+    .json(new ApiResponse(200, { issue }, "বইটি হারানো হিসেবে চিহ্নিত করা হয়েছে"));
+  return response;
+});
+
+const collectIssueFine = AsyncHandler(async (req, res) => {
+  const { branchId, issueId } = req.params;
+  const userId = req.user.id;
+
+  const { issue } = await branchLibraryServices.collectIssueFineService(
+    branchId,
+    userId,
+    issueId,
+    req.body
+  );
+
+  const response = res
+    .status(200)
+    .json(new ApiResponse(200, { issue }, "জরিমানা আদায় সম্পন্ন হয়েছে"));
+  return response;
+});
+
+const returnIssue = AsyncHandler(async (req, res) => {
+  const { branchId, issueId } = req.params;
+  const userId = req.user.id;
+
+  const { issue } = await branchLibraryServices.returnIssueService(
+    branchId,
+    userId,
+    issueId,
+    req.body
+  );
+
+  const response = res
+    .status(200)
+    .json(new ApiResponse(200, { issue }, "বই ফেরত নেওয়া সম্পন্ন হয়েছে"));
+  return response;
+});
+
+const deleteIssue = AsyncHandler(async (req, res) => {
+  const { branchId, issueId } = req.params;
+  const userId = req.user.id;
+
+  const { deleted } = await branchLibraryServices.deleteIssueService(
+    branchId,
+    userId,
+    issueId
+  );
+
+  const response = res
+    .status(200)
+    .json(new ApiResponse(200, { deleted }, "বই ইস্যু রেকর্ড ডিলিট করা হয়েছে"));
   return response;
 });
 
@@ -182,10 +304,17 @@ const branchLibraryControllers = {
   getAuthors,
   createAuthor,
   deleteAuthor,
+  getLibrarySummary,
   getBooks,
   createBook,
   updateBook,
   deleteBook,
+  getIssues,
+  createIssue,
+  markIssueLost,
+  collectIssueFine,
+  returnIssue,
+  deleteIssue,
 };
 
 export default branchLibraryControllers;
