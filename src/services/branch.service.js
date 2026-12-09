@@ -501,19 +501,7 @@ const getBranchDetailsService = async (branchId, userId) => {
     can_manage_finance: canManageFinance,
   };
 
-  // Get accurate count of regular members (excluding admins and moderators)
-  const { count: regularMembersCount } = await supabase
-    .from("branch_memberships")
-    .select("id", { count: "exact", head: true })
-    .eq("branch_id", branchId)
-    .eq("is_deleted", false)
-    .eq("is_admin", false)
-    .eq("is_moderator", false);
-
   const mappedBranch = mapBranchDetailsRow(branchRow);
-  if (regularMembersCount !== null && regularMembersCount !== undefined) {
-    mappedBranch.members_count = regularMembersCount;
-  }
 
   return { branch: mappedBranch, meta };
 };
