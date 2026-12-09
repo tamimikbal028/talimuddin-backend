@@ -3,6 +3,7 @@ import { ApiError } from "../utils/ApiError.js";
 import { BRANCH_TYPES } from "../constants/branch.js";
 import { USER_TYPES } from "../constants/user.js";
 import { getPaginationParams, buildPagination } from "../utils/Pagination.js";
+import { RequireBranchAdminOrAppAdmin } from "../utils/BranchPermissions.js";
 
 // Helper to map DB branch row to frontend branch structure
 const mapBranchRow = (row) => {
@@ -884,6 +885,85 @@ const getBranchMembersService = async (branchId, userId, queryParams) => {
   };
 };
 
+// GET SINGLE BRANCH MEMBER DETAILS (Branch Admin / App Admin only)
+const getBranchMemberDetailsService = async (branchId, memberId, userId) => {
+  await RequireBranchAdminOrAppAdmin(
+    branchId,
+    userId,
+    "Only branch admins or app admins can view student details"
+  );
+
+  const { data: membership, error } = await supabase
+    .from("branch_memberships")
+    .select(
+      `
+      id,
+      serial_no,
+      name,
+      phone,
+      address,
+      blood_group,
+      email,
+      note,
+      is_admin,
+      is_moderator,
+      is_deleted,
+      created_at,
+      user_id,
+      user:users!user_id(id, full_name, user_name, avatar, email)
+    `
+    )
+    .eq("id", memberId)
+    .eq("branch_id", branchId)
+    .maybeSingle();
+
+  if (error) {
+    throw new ApiError(500, error.message || "Failed to fetch student details");
+  }
+
+  if (!membership || membership.is_deleted) {
+    throw new ApiError(404, "Student not found in this branch");
+  }
+
+  const u = membership.user;
+  const isManual = !membership.user_id;
+  const isSelf = !isManual && u?.id === userId;
+  const memberName = isManual
+    ? membership.name || "Unnamed Member"
+    : u?.full_name || membership.name || "Unnamed";
+
+  const member = {
+    id: membership.id,
+    serial_no: membership.serial_no || null,
+    name: memberName,
+    phone: membership.phone || null,
+    address: membership.address || null,
+    blood_group: membership.blood_group || null,
+    email: isManual ? membership.email : u?.email || membership.email || null,
+    note: membership.note || null,
+    user: {
+      id: u?.id || null,
+      user_name: u?.user_name || null,
+      full_name: memberName,
+      avatar: u?.avatar || null,
+    },
+    meta: {
+      user_relation_status: isSelf ? "SELF" : "NONE",
+      member_id: membership.id,
+      is_admin: Boolean(membership.is_admin),
+      is_moderator: Boolean(membership.is_moderator),
+      is_creator: false,
+      is_self: isSelf,
+      is_manual: isManual,
+      can_manage: !isSelf,
+      joined_at: membership.created_at,
+    },
+  };
+
+  const result = { member };
+  return result;
+};
+
 // SEARCH USERS (App Admin or Branch Admin, for selecting branch roles)
 const searchUsersService = async (queryParams, requesterId, branchId = null) => {
   const query =
@@ -1633,6 +1713,7 @@ const branchServices = {
 
   // Branch Members
   getBranchMembersService,
+  getBranchMemberDetailsService,
 };
 
 export default branchServices;

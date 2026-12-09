@@ -406,6 +406,24 @@ const updateBranchModerator = AsyncHandler(async (req, res) => {
     );
 });
 
+// ==========================================
+// 24. GET SINGLE BRANCH MEMBER DETAILS
+// ==========================================
+const getBranchMemberDetails = AsyncHandler(async (req, res) => {
+  const { branchId, memberId } = req.params;
+
+  const { member } = await branchServices.getBranchMemberDetailsService(
+    branchId,
+    memberId,
+    req.user.id
+  );
+
+  const response = res
+    .status(200)
+    .json(new ApiResponse(200, { member }, "Student details fetched successfully"));
+  return response;
+});
+
 const branchControllers = {
   createBranch,
   getAllBranches,
@@ -418,6 +436,7 @@ const branchControllers = {
   deleteBranch,
   updateBranch,
   getBranchMembers,
+  getBranchMemberDetails,
   addMember,
   updateMember,
   searchUsers,

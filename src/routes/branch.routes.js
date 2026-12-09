@@ -16,6 +16,7 @@ import {
 import branchControllers from "../controllers/branch.controller.js";
 import branchFinanceRouter from "./branchFinance.routes.js";
 import branchReportRouter from "./branchReport.routes.js";
+import branchLibraryRouter from "./branchLibrary.routes.js";
 
 const router = Router();
 
@@ -47,6 +48,9 @@ router.use("/:branchId/finance", verifyJWT, branchFinanceRouter);
 
 // Branch Report Sub-Routes (Strictly guarded)
 router.use("/:branchId/reports", verifyJWT, branchReportRouter);
+
+// Branch Library Sub-Routes (Strictly guarded)
+router.use("/:branchId/library", verifyJWT, branchLibraryRouter);
 
 // Branch Creation & Joining
 router.post(
@@ -102,6 +106,11 @@ router.delete(
 
 // Branch Members (Strictly guarded - only members/admins)
 router.get("/:branchId/members", verifyJWT, branchControllers.getBranchMembers);
+router.get(
+  "/:branchId/members/:memberId",
+  verifyJWT,
+  branchControllers.getBranchMemberDetails
+);
 router.post(
   "/:branchId/members",
   verifyJWT,
