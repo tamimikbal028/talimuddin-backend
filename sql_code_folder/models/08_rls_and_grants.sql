@@ -10,8 +10,7 @@ alter table public.branch_finances enable row level security;
 alter table public.branch_finance_payments enable row level security;
 alter table public.notices enable row level security;
 alter table public.branch_library_books enable row level security;
-alter table public.branch_monthly_reports enable row level security;
-alter table public.branch_monthly_report_entries enable row level security;
+alter table public.branch_student_reports enable row level security;
 
 grant usage on schema public to authenticated;
 grant usage on schema public to service_role;
