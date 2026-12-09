@@ -7,9 +7,11 @@ import {
   createBookSchema,
   createLibraryAuthorSchema,
   createLibraryCategorySchema,
+  createLibraryFinanceSchema,
   markBookLostSchema,
   returnBookIssueSchema,
   updateBookSchema,
+  updateLibraryFinanceSchema,
 } from "../validators/branchLibrary.validator.js";
 import branchLibraryControllers from "../controllers/branchLibrary.controller.js";
 
@@ -80,5 +82,21 @@ router
   );
 
 router.route("/issues/:issueId").delete(branchLibraryControllers.deleteIssue);
+
+router
+  .route("/finances")
+  .get(branchLibraryControllers.getFinances)
+  .post(
+    validate(createLibraryFinanceSchema),
+    branchLibraryControllers.createFinance
+  );
+
+router
+  .route("/finances/:financeId")
+  .patch(
+    validate(updateLibraryFinanceSchema),
+    branchLibraryControllers.updateFinance
+  )
+  .delete(branchLibraryControllers.deleteFinance);
 
 export default router;

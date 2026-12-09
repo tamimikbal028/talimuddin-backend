@@ -3,6 +3,9 @@ import { ApiError } from "../utils/ApiError.js";
 import { RequireBranchAdminOrAppAdmin } from "../utils/BranchPermissions.js";
 import { getPaginationParams, buildPagination } from "../utils/Pagination.js";
 import {
+  LIBRARY_FINANCE_CATEGORIES,
+  LIBRARY_FINANCE_CATEGORY_TYPE_MAP,
+  LIBRARY_FINANCE_TYPES,
   LIBRARY_FINE_STATUS,
   LIBRARY_ISSUE_STATUS,
   LIBRARY_LIMITS,
@@ -27,7 +30,7 @@ const handleLibraryDbError = (error, fallbackMessage, duplicateMessage) => {
   if (error?.code === "42P01" || error?.code === "42703") {
     throw new ApiError(
       500,
-      "Library tables or columns are not up to date. Please run sql_code_folder/migrations/007_add_library_stock_and_issues.sql in Supabase."
+      "Library tables or columns are not up to date. Please run sql_code_folder/migrations/008_add_branch_library_finances.sql in Supabase."
     );
   }
   if (error?.code === "23505") {
@@ -317,6 +320,73 @@ const deleteAuthorService = async (branchId, userId, authorId) => {
   return result;
 };
 
+const computeFinanceSummary = (rows = []) => {
+  let totalIncome = 0;
+  let totalExpense = 0;
+  let totalDonations = 0;
+  let totalFineIncome = 0;
+  let totalFineRefund = 0;
+
+  rows.forEach((row) => {
+    const amt = Number(row.amount ?? 0);
+    if (row.type === LIBRARY_FINANCE_TYPES.INCOME) totalIncome += amt;
+    if (row.type === LIBRARY_FINANCE_TYPES.EXPENSE) totalExpense += amt;
+    if (row.category === LIBRARY_FINANCE_CATEGORIES.DONATION) {
+      totalDonations += amt;
+    }
+    if (row.category === LIBRARY_FINANCE_CATEGORIES.FINE_INCOME) {
+      totalFineIncome += amt;
+    }
+    if (row.category === LIBRARY_FINANCE_CATEGORIES.FINE_REFUND) {
+      totalFineRefund += amt;
+    }
+  });
+
+  return {
+    totalIncome,
+    totalExpense,
+    balance: totalIncome - totalExpense,
+    totalDonations,
+    netFines: totalFineIncome - totalFineRefund,
+  };
+};
+
+const recordAutoLibraryFinance = async ({
+  branchId,
+  category,
+  amount,
+  personName,
+  personPhone,
+  note,
+  issueId,
+  memberId,
+  recordedBy,
+}) => {
+  if (!amount || Number(amount) <= 0) return;
+
+  const type = LIBRARY_FINANCE_CATEGORY_TYPE_MAP[category];
+  if (!type) return;
+
+  const { error } = await supabase.from(LIBRARY_TABLES.FINANCES).insert({
+    branch_id: branchId,
+    type,
+    category,
+    amount: Number(amount),
+    transaction_date: getTodayIsoDate(),
+    person_name: (personName || "").trim(),
+    person_phone: (personPhone || "").trim(),
+    note: (note || "").trim(),
+    issue_id: issueId || null,
+    member_id: memberId || null,
+    is_auto: true,
+    recorded_by: recordedBy || null,
+  });
+
+  if (error && error.code !== "42P01") {
+    handleLibraryDbError(error, "Failed to record automatic library finance entry");
+  }
+};
+
 // ==========================================
 // SUMMARY
 // ==========================================
@@ -329,7 +399,7 @@ const getLibrarySummaryService = async (branchId, userId) => {
 
   const todayIso = getTodayIsoDate();
 
-  const [booksRes, issuesRes] = await Promise.all([
+  const [booksRes, issuesRes, financesRes] = await Promise.all([
     supabase
       .from(LIBRARY_TABLES.BOOKS)
       .select("total_copies, available_copies, lost_copies")
@@ -339,6 +409,10 @@ const getLibrarySummaryService = async (branchId, userId) => {
       .from(LIBRARY_TABLES.ISSUES)
       .select("status, due_date, copies_count, fine_amount, fine_status")
       .eq("branch_id", branchId),
+    supabase
+      .from(LIBRARY_TABLES.FINANCES)
+      .select("type, category, amount")
+      .eq("branch_id", branchId),
   ]);
 
   if (booksRes.error) {
@@ -347,9 +421,13 @@ const getLibrarySummaryService = async (branchId, userId) => {
   if (issuesRes.error) {
     handleLibraryDbError(issuesRes.error, "Failed to fetch library issue summary");
   }
+  if (financesRes.error && financesRes.error.code !== "42P01") {
+    handleLibraryDbError(financesRes.error, "Failed to fetch library finance summary");
+  }
 
   const bookRows = booksRes.data || [];
   const issueRows = issuesRes.data || [];
+  const financeRows = financesRes.error ? [] : financesRes.data || [];
 
   let totalCopies = 0;
   let availableCopies = 0;
@@ -379,6 +457,8 @@ const getLibrarySummaryService = async (branchId, userId) => {
     }
   });
 
+  const financeSummary = computeFinanceSummary(financeRows);
+
   const summary = {
     totalBooks: bookRows.length,
     totalCopies,
@@ -388,6 +468,10 @@ const getLibrarySummaryService = async (branchId, userId) => {
     overdueIssuesCount,
     unpaidFineCount,
     unpaidFineTotal,
+    libraryBalance: financeSummary.balance,
+    totalFinanceIncome: financeSummary.totalIncome,
+    totalFinanceExpense: financeSummary.totalExpense,
+    totalDonations: financeSummary.totalDonations,
   };
 
   const result = { summary };
@@ -1009,7 +1093,23 @@ const collectIssueFineService = async (
     handleLibraryDbError(updateErr, "Failed to record fine payment");
   }
 
-  const result = { issue: normalizeIssueRow(updatedIssue) };
+  const normalizedIssue = normalizeIssueRow(updatedIssue);
+
+  if (finalFineAmount > 0) {
+    await recordAutoLibraryFinance({
+      branchId,
+      category: LIBRARY_FINANCE_CATEGORIES.FINE_INCOME,
+      amount: finalFineAmount,
+      personName: normalizedIssue.borrower_display_name,
+      personPhone: normalizedIssue.borrower_display_phone,
+      note: `জরিমানা আদায়: ${normalizedIssue.book?.title || "বই"}`,
+      issueId: normalizedIssue.id,
+      memberId: normalizedIssue.member_id,
+      recordedBy: userId,
+    });
+  }
+
+  const result = { issue: normalizedIssue };
   return result;
 };
 
@@ -1088,7 +1188,26 @@ const returnIssueService = async (branchId, userId, issueId, payload = {}) => {
     handleLibraryDbError(updateErr, "Failed to mark book issue as returned");
   }
 
-  const result = { issue: normalizeIssueRow(updatedIssue) };
+  const normalizedIssue = normalizeIssueRow(updatedIssue);
+
+  if (
+    nextFineStatus === LIBRARY_FINE_STATUS.REFUNDED &&
+    Number(normalizedIssue.fine_amount ?? 0) > 0
+  ) {
+    await recordAutoLibraryFinance({
+      branchId,
+      category: LIBRARY_FINANCE_CATEGORIES.FINE_REFUND,
+      amount: Number(normalizedIssue.fine_amount),
+      personName: normalizedIssue.borrower_display_name,
+      personPhone: normalizedIssue.borrower_display_phone,
+      note: `বই ফেরত পাওয়ায় জরিমানা রিফান্ড: ${normalizedIssue.book?.title || "বই"}`,
+      issueId: normalizedIssue.id,
+      memberId: normalizedIssue.member_id,
+      recordedBy: userId,
+    });
+  }
+
+  const result = { issue: normalizedIssue };
   return result;
 };
 
@@ -1149,6 +1268,250 @@ const deleteIssueService = async (branchId, userId, issueId) => {
   return result;
 };
 
+// ==========================================
+// DEDICATED LIBRARY FINANCES
+// ==========================================
+const normalizeFinanceRow = (row) => {
+  if (!row) return row;
+  return {
+    ...row,
+    amount: Number(row.amount ?? 0),
+    is_auto: Boolean(row.is_auto),
+  };
+};
+
+const getLibraryFinancesService = async (branchId, userId, queryParams = {}) => {
+  await RequireBranchAdminOrAppAdmin(
+    branchId,
+    userId,
+    "Only branch admins or app admins can view branch library finances"
+  );
+
+  const { page, limit, from, to } = getPaginationParams({
+    page: queryParams.page,
+    limit: queryParams.limit || LIBRARY_LIMITS.DEFAULT_FINANCES_LIMIT,
+  });
+
+  let listQuery = supabase
+    .from(LIBRARY_TABLES.FINANCES)
+    .select("*", { count: "exact" })
+    .eq("branch_id", branchId);
+
+  const typeFilter =
+    typeof queryParams.type === "string"
+      ? queryParams.type.trim().toUpperCase()
+      : "";
+  if (
+    typeFilter === LIBRARY_FINANCE_TYPES.INCOME ||
+    typeFilter === LIBRARY_FINANCE_TYPES.EXPENSE
+  ) {
+    listQuery = listQuery.eq("type", typeFilter);
+  }
+
+  const categoryFilter =
+    typeof queryParams.category === "string"
+      ? queryParams.category.trim().toUpperCase()
+      : "";
+  if (
+    categoryFilter &&
+    Object.values(LIBRARY_FINANCE_CATEGORIES).includes(categoryFilter)
+  ) {
+    listQuery = listQuery.eq("category", categoryFilter);
+  }
+
+  const search =
+    typeof queryParams.search === "string" ? queryParams.search.trim() : "";
+  if (search) {
+    listQuery = listQuery.or(
+      `person_name.ilike.%${search}%,person_phone.ilike.%${search}%,note.ilike.%${search}%`
+    );
+  }
+
+  const [listRes, summaryRes] = await Promise.all([
+    listQuery
+      .order("transaction_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .range(from, to),
+    supabase
+      .from(LIBRARY_TABLES.FINANCES)
+      .select("type, category, amount")
+      .eq("branch_id", branchId),
+  ]);
+
+  if (listRes.error) {
+    handleLibraryDbError(listRes.error, "Failed to fetch library finances");
+  }
+  if (summaryRes.error) {
+    handleLibraryDbError(
+      summaryRes.error,
+      "Failed to fetch library finance summary"
+    );
+  }
+
+  const finances = (listRes.data || []).map(normalizeFinanceRow);
+  const summary = computeFinanceSummary(summaryRes.data || []);
+  const pagination = buildPagination(page, limit, listRes.count ?? 0);
+
+  const result = { finances, summary, pagination };
+  return result;
+};
+
+const createLibraryFinanceService = async (branchId, userId, payload) => {
+  await RequireBranchAdminOrAppAdmin(
+    branchId,
+    userId,
+    "Only branch admins or app admins can add library finance entries"
+  );
+
+  const type = LIBRARY_FINANCE_CATEGORY_TYPE_MAP[payload.category];
+  if (!type) {
+    throw new ApiError(400, "অকার্যকর ক্যাটাগরি নির্বাচন করা হয়েছে");
+  }
+
+  const insertData = {
+    branch_id: branchId,
+    type,
+    category: payload.category,
+    amount: Number(payload.amount),
+    transaction_date: payload.transaction_date || getTodayIsoDate(),
+    person_name: (payload.person_name || "").trim(),
+    person_phone: (payload.person_phone || "").trim(),
+    member_id: payload.member_id || null,
+    note: (payload.note || "").trim(),
+    is_auto: false,
+    recorded_by: userId,
+  };
+
+  const { data: finance, error } = await supabase
+    .from(LIBRARY_TABLES.FINANCES)
+    .insert(insertData)
+    .select("*")
+    .single();
+
+  if (error) {
+    handleLibraryDbError(error, "Failed to create library finance entry");
+  }
+
+  const result = { finance: normalizeFinanceRow(finance) };
+  return result;
+};
+
+const updateLibraryFinanceService = async (
+  branchId,
+  userId,
+  financeId,
+  payload
+) => {
+  await RequireBranchAdminOrAppAdmin(
+    branchId,
+    userId,
+    "Only branch admins or app admins can update library finance entries"
+  );
+
+  const { data: existing, error: fetchErr } = await supabase
+    .from(LIBRARY_TABLES.FINANCES)
+    .select("*")
+    .eq("id", financeId)
+    .eq("branch_id", branchId)
+    .maybeSingle();
+
+  if (fetchErr) {
+    handleLibraryDbError(fetchErr, "Failed to find library finance entry");
+  }
+  if (!existing) {
+    throw new ApiError(404, "লাইব্রেরি ফিন্যান্স এন্ট্রি পাওয়া যায়নি");
+  }
+  if (existing.is_auto) {
+    throw new ApiError(
+      403,
+      "অটো তৈরি হওয়া জরিমানা/রিফান্ড এন্ট্রি এডিট করা যাবে না"
+    );
+  }
+
+  const updates = {};
+  if (payload.category !== undefined) {
+    const resolvedType = LIBRARY_FINANCE_CATEGORY_TYPE_MAP[payload.category];
+    if (!resolvedType) {
+      throw new ApiError(400, "অকার্যকর ক্যাটাগরি নির্বাচন করা হয়েছে");
+    }
+    updates.category = payload.category;
+    updates.type = resolvedType;
+  }
+  if (payload.amount !== undefined) updates.amount = Number(payload.amount);
+  if (payload.transaction_date !== undefined) {
+    updates.transaction_date = payload.transaction_date;
+  }
+  if (payload.person_name !== undefined) {
+    updates.person_name = (payload.person_name || "").trim();
+  }
+  if (payload.person_phone !== undefined) {
+    updates.person_phone = (payload.person_phone || "").trim();
+  }
+  if (payload.note !== undefined) {
+    updates.note = (payload.note || "").trim();
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new ApiError(400, "আপডেট করার মতো কোনো তথ্য পাওয়া যায়নি");
+  }
+
+  const { data: updated, error: updateErr } = await supabase
+    .from(LIBRARY_TABLES.FINANCES)
+    .update(updates)
+    .eq("id", financeId)
+    .eq("branch_id", branchId)
+    .select("*")
+    .single();
+
+  if (updateErr) {
+    handleLibraryDbError(updateErr, "Failed to update library finance entry");
+  }
+
+  const result = { finance: normalizeFinanceRow(updated) };
+  return result;
+};
+
+const deleteLibraryFinanceService = async (branchId, userId, financeId) => {
+  await RequireBranchAdminOrAppAdmin(
+    branchId,
+    userId,
+    "Only branch admins or app admins can delete library finance entries"
+  );
+
+  const { data: existing, error: fetchErr } = await supabase
+    .from(LIBRARY_TABLES.FINANCES)
+    .select("id, is_auto")
+    .eq("id", financeId)
+    .eq("branch_id", branchId)
+    .maybeSingle();
+
+  if (fetchErr) {
+    handleLibraryDbError(fetchErr, "Failed to verify library finance entry");
+  }
+  if (!existing) {
+    throw new ApiError(404, "লাইব্রেরি ফিন্যান্স এন্ট্রি পাওয়া যায়নি");
+  }
+  if (existing.is_auto) {
+    throw new ApiError(
+      403,
+      "অটো তৈরি হওয়া জরিমানা/রিফান্ড এন্ট্রি ডিলিট করা যাবে না"
+    );
+  }
+
+  const { error: deleteErr } = await supabase
+    .from(LIBRARY_TABLES.FINANCES)
+    .delete()
+    .eq("id", financeId)
+    .eq("branch_id", branchId);
+
+  if (deleteErr) {
+    handleLibraryDbError(deleteErr, "Failed to delete library finance entry");
+  }
+
+  const result = { deleted: true };
+  return result;
+};
+
 const branchLibraryServices = {
   getCategoriesService,
   createCategoryService,
@@ -1167,6 +1530,10 @@ const branchLibraryServices = {
   collectIssueFineService,
   returnIssueService,
   deleteIssueService,
+  getLibraryFinancesService,
+  createLibraryFinanceService,
+  updateLibraryFinanceService,
+  deleteLibraryFinanceService,
 };
 
 export default branchLibraryServices;

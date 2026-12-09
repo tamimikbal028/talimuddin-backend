@@ -1,5 +1,8 @@
 import Joi from "joi";
-import { LIBRARY_LIMITS } from "../constants/library.js";
+import {
+  LIBRARY_LIMITS,
+  LIBRARY_MANUAL_FINANCE_CATEGORIES,
+} from "../constants/library.js";
 
 const isoDatePattern = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
@@ -166,6 +169,46 @@ const returnBookIssueSchema = Joi.object({
     .default(""),
 });
 
+const createLibraryFinanceSchema = Joi.object({
+  category: Joi.string()
+    .valid(...LIBRARY_MANUAL_FINANCE_CATEGORIES)
+    .required()
+    .messages({
+      "any.required": "হিসাবের ধরন/ক্যাটাগরি আবশ্যক",
+      "any.only": "সঠিক ক্যাটাগরি নির্বাচন করুন",
+    }),
+  amount: Joi.number().positive().max(10000000).required().messages({
+    "any.required": "টাকার পরিমাণ আবশ্যক",
+    "number.positive": "টাকার পরিমাণ ০-এর বেশি হতে হবে",
+  }),
+  transaction_date: Joi.string().pattern(isoDatePattern).optional(),
+  person_name: Joi.string().trim().max(150).allow("", null).default(""),
+  person_phone: Joi.string().trim().max(30).allow("", null).default(""),
+  member_id: Joi.string().uuid().allow("", null).optional().default(null),
+  note: Joi.string()
+    .trim()
+    .max(LIBRARY_LIMITS.MAX_NOTES_LENGTH)
+    .allow("", null)
+    .default(""),
+});
+
+const updateLibraryFinanceSchema = Joi.object({
+  category: Joi.string()
+    .valid(...LIBRARY_MANUAL_FINANCE_CATEGORIES)
+    .optional(),
+  amount: Joi.number().positive().max(10000000).optional().messages({
+    "number.positive": "টাকার পরিমাণ ০-এর বেশি হতে হবে",
+  }),
+  transaction_date: Joi.string().pattern(isoDatePattern).optional(),
+  person_name: Joi.string().trim().max(150).allow("", null).optional(),
+  person_phone: Joi.string().trim().max(30).allow("", null).optional(),
+  note: Joi.string()
+    .trim()
+    .max(LIBRARY_LIMITS.MAX_NOTES_LENGTH)
+    .allow("", null)
+    .optional(),
+});
+
 export {
   createLibraryCategorySchema,
   createLibraryAuthorSchema,
@@ -175,4 +218,6 @@ export {
   markBookLostSchema,
   collectIssueFineSchema,
   returnBookIssueSchema,
+  createLibraryFinanceSchema,
+  updateLibraryFinanceSchema,
 };
