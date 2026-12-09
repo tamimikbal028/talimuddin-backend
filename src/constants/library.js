@@ -1,4 +1,6 @@
 export const LIBRARY_TABLES = {
+  CATEGORIES: "branch_library_categories",
+  AUTHORS: "branch_library_authors",
   BOOKS: "branch_library_books",
 };
 
