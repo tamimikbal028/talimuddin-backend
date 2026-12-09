@@ -969,7 +969,13 @@ const collectIssueFineService = async (
   );
 
   const issueRow = await fetchBranchIssueOrThrow(branchId, issueId);
-  if (issueRow.fine_status !== LIBRARY_FINE_STATUS.UNPAID) {
+  if (issueRow.status !== LIBRARY_ISSUE_STATUS.LOST) {
+    throw new ApiError(400, "শুধুমাত্র হারানো বইয়ের জরিমানা আদায় করা যাবে");
+  }
+  if (
+    issueRow.fine_status !== LIBRARY_FINE_STATUS.UNPAID &&
+    issueRow.fine_status !== LIBRARY_FINE_STATUS.NONE
+  ) {
     throw new ApiError(400, "এই ইস্যুতে কোনো বকেয়া জরিমানা নেই");
   }
 
