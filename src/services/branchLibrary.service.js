@@ -1136,34 +1136,31 @@ const deleteIssueService = async (branchId, userId, issueId) => {
   );
 
   const issueRow = await fetchBranchIssueOrThrow(branchId, issueId);
+  if (issueRow.status !== LIBRARY_ISSUE_STATUS.ISSUED) {
+    throw new ApiError(
+      400,
+      "শুধুমাত্র বর্তমানে ইস্যুকৃত রেকর্ড ডিলিট করা যাবে; ফেরত নেওয়া বা হারানো বইয়ের রেকর্ড ডিলিট করা যাবে না"
+    );
+  }
+
   const copiesCount = Number(issueRow.copies_count ?? 1);
   const totalCopies = Number(issueRow.book?.total_copies ?? 1);
   const currentAvailable = Number(issueRow.book?.available_copies ?? 0);
   const currentLost = Number(issueRow.book?.lost_copies ?? 0);
 
-  if (
-    issueRow.status === LIBRARY_ISSUE_STATUS.ISSUED ||
-    issueRow.status === LIBRARY_ISSUE_STATUS.LOST
-  ) {
-    const nextLost =
-      issueRow.status === LIBRARY_ISSUE_STATUS.LOST
-        ? Math.max(0, currentLost - copiesCount)
-        : currentLost;
-    const maxAvailable = Math.max(0, totalCopies - nextLost);
-    const nextAvailable = Math.min(maxAvailable, currentAvailable + copiesCount);
+  const maxAvailable = Math.max(0, totalCopies - currentLost);
+  const nextAvailable = Math.min(maxAvailable, currentAvailable + copiesCount);
 
-    const { error: stockErr } = await supabase
-      .from(LIBRARY_TABLES.BOOKS)
-      .update({
-        lost_copies: nextLost,
-        available_copies: nextAvailable,
-      })
-      .eq("id", issueRow.book_id)
-      .eq("branch_id", branchId);
+  const { error: stockErr } = await supabase
+    .from(LIBRARY_TABLES.BOOKS)
+    .update({
+      available_copies: nextAvailable,
+    })
+    .eq("id", issueRow.book_id)
+    .eq("branch_id", branchId);
 
-    if (stockErr) {
-      handleLibraryDbError(stockErr, "Failed to restore book stock");
-    }
+  if (stockErr) {
+    handleLibraryDbError(stockErr, "Failed to restore book stock");
   }
 
   const { data: deletedRow, error: deleteErr } = await supabase
