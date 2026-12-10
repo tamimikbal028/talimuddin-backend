@@ -39,7 +39,10 @@ update public.branch_library_issues t
   from ranked
  where t.id = ranked.id;
 
--- 3. Auto-assign permanent branch-scoped serial_no on new inserts
+-- 3. Enforce NOT NULL after backfill & auto-assign permanent branch-scoped serial_no on new inserts
+alter table public.branch_library_issues
+  alter column serial_no set not null;
+
 create or replace function public.assign_branch_library_issue_serial_no()
 returns trigger
 language plpgsql

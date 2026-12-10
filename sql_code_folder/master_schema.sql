@@ -365,7 +365,7 @@ create trigger set_branch_library_books_updated_at
 create table if not exists public.branch_library_issues (
   id uuid primary key default gen_random_uuid(),
   branch_id uuid not null references public.branches(id) on delete cascade,
-  serial_no integer,
+  serial_no integer not null,
   book_id uuid not null references public.branch_library_books(id) on delete cascade,
   member_id uuid references public.branch_memberships(id) on delete set null,
   borrower_name text not null default '',

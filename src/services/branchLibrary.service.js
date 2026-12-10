@@ -79,7 +79,7 @@ const normalizeIssueRow = (row, todayIso = getTodayIsoDate()) => {
 
   return {
     ...row,
-    serial_no: row.serial_no ?? null,
+    serial_no: Number(row.serial_no ?? 0),
     is_deleted: isDeleted,
     deleted_at: row.deleted_at || null,
     copies_count: Number(row.copies_count ?? 1),
