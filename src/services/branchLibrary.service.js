@@ -740,7 +740,7 @@ const getIssuesService = async (branchId, userId, queryParams = {}) => {
       `borrower_name.ilike.%${search}%`,
       `borrower_phone.ilike.%${search}%`,
     ];
-    const numericSearch = search.replace(/^#/, "");
+    const numericSearch = search.replace(/^(?:#|E-)/i, "");
     if (/^\d+$/.test(numericSearch)) {
       orClauses.push(`serial_no.eq.${Number(numericSearch)}`);
     }
