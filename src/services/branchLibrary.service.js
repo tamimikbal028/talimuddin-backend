@@ -465,6 +465,7 @@ const getBooksService = async (branchId, userId, queryParams = {}) => {
     error,
   } = await query
     .order("created_at", { ascending: false })
+    .order("id", { ascending: true })
     .range(from, to);
 
   if (error) {
@@ -756,6 +757,8 @@ const getIssuesService = async (branchId, userId, queryParams = {}) => {
     error,
   } = await query
     .order("created_at", { ascending: false })
+    .order("serial_no", { ascending: false })
+    .order("id", { ascending: false })
     .range(from, to);
 
   if (error) {
