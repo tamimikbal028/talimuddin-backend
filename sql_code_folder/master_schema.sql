@@ -365,6 +365,7 @@ create trigger set_branch_library_books_updated_at
 create table if not exists public.branch_library_issues (
   id uuid primary key default gen_random_uuid(),
   branch_id uuid not null references public.branches(id) on delete cascade,
+  serial_no integer,
   book_id uuid not null references public.branch_library_books(id) on delete cascade,
   member_id uuid references public.branch_memberships(id) on delete set null,
   borrower_name text not null default '',
@@ -381,9 +382,19 @@ create table if not exists public.branch_library_issues (
   notes text not null default '',
   issued_by uuid references public.users(id) on delete set null,
   returned_by uuid references public.users(id) on delete set null,
+  is_deleted boolean not null default false,
+  deleted_at timestamptz default null,
+  deleted_by uuid references public.users(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+create unique index if not exists idx_branch_library_issues_branch_serial_unique
+  on public.branch_library_issues (branch_id, serial_no)
+  where serial_no is not null;
+
+create index if not exists idx_branch_library_issues_branch_deleted_created
+  on public.branch_library_issues (branch_id, is_deleted, created_at desc);
 
 create index if not exists idx_branch_library_issues_branch_status_due
   on public.branch_library_issues (branch_id, status, due_date asc);
@@ -398,6 +409,27 @@ drop trigger if exists set_branch_library_issues_updated_at on public.branch_lib
 create trigger set_branch_library_issues_updated_at
   before update on public.branch_library_issues
   for each row execute function public.set_updated_at();
+
+create or replace function public.assign_branch_library_issue_serial_no()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.serial_no is null then
+    perform pg_advisory_xact_lock(hashtext('branch_library_issues:' || new.branch_id::text));
+    select coalesce(max(serial_no), 0) + 1
+      into new.serial_no
+      from public.branch_library_issues
+     where branch_id = new.branch_id;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists set_branch_library_issue_serial_no on public.branch_library_issues;
+create trigger set_branch_library_issue_serial_no
+  before insert on public.branch_library_issues
+  for each row execute function public.assign_branch_library_issue_serial_no();
 
 -- 7. Branch Student Monthly Reports & Branch-wise Levels
 create table if not exists public.branch_qaida_quran_levels (

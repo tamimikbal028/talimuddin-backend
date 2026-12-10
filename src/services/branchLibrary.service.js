@@ -28,7 +28,7 @@ const handleLibraryDbError = (error, fallbackMessage, duplicateMessage) => {
   if (error?.code === "42P01" || error?.code === "42703") {
     throw new ApiError(
       500,
-      "Library tables or columns are not up to date. Please run sql_code_folder/migrations/009_unified_scoped_library_finance.sql in Supabase."
+      "Library tables or columns are not up to date. Please run sql_code_folder/migrations/011_add_library_issue_serial_and_soft_delete.sql in Supabase."
     );
   }
   if (error?.code === "23505") {
@@ -70,13 +70,18 @@ const normalizeIssueRow = (row, todayIso = getTodayIsoDate()) => {
   if (!row) return row;
   const memberName = row.member?.name || row.member?.user?.full_name || "";
   const memberPhone = row.member?.phone || "";
+  const isDeleted = Boolean(row.is_deleted);
   const isOverdue =
+    !isDeleted &&
     row.status === LIBRARY_ISSUE_STATUS.ISSUED &&
     Boolean(row.due_date) &&
     row.due_date < todayIso;
 
   return {
     ...row,
+    serial_no: row.serial_no ?? null,
+    is_deleted: isDeleted,
+    deleted_at: row.deleted_at || null,
     copies_count: Number(row.copies_count ?? 1),
     fine_amount: Number(row.fine_amount ?? 0),
     fine_status: row.fine_status || LIBRARY_FINE_STATUS.NONE,
@@ -217,6 +222,7 @@ const getBookActiveIssueCounts = async (branchId, bookId) => {
     .select("status, copies_count")
     .eq("branch_id", branchId)
     .eq("book_id", bookId)
+    .eq("is_deleted", false)
     .in("status", [LIBRARY_ISSUE_STATUS.ISSUED, LIBRARY_ISSUE_STATUS.LOST]);
 
   if (error) {
@@ -339,7 +345,8 @@ const getLibrarySummaryService = async (branchId, userId) => {
     supabase
       .from(LIBRARY_TABLES.ISSUES)
       .select("status, due_date, copies_count, fine_amount, fine_status")
-      .eq("branch_id", branchId),
+      .eq("branch_id", branchId)
+      .eq("is_deleted", false),
   ]);
 
   if (booksRes.error) {
@@ -696,17 +703,26 @@ const getIssuesService = async (branchId, userId, queryParams = {}) => {
       : "ALL";
 
   if (statusFilter === "ISSUED") {
-    query = query.eq("status", LIBRARY_ISSUE_STATUS.ISSUED);
+    query = query
+      .eq("is_deleted", false)
+      .eq("status", LIBRARY_ISSUE_STATUS.ISSUED);
   } else if (statusFilter === "OVERDUE") {
     query = query
+      .eq("is_deleted", false)
       .eq("status", LIBRARY_ISSUE_STATUS.ISSUED)
       .lt("due_date", todayIso);
   } else if (statusFilter === "LOST") {
-    query = query.eq("status", LIBRARY_ISSUE_STATUS.LOST);
+    query = query
+      .eq("is_deleted", false)
+      .eq("status", LIBRARY_ISSUE_STATUS.LOST);
   } else if (statusFilter === "RETURNED") {
-    query = query.eq("status", LIBRARY_ISSUE_STATUS.RETURNED);
+    query = query
+      .eq("is_deleted", false)
+      .eq("status", LIBRARY_ISSUE_STATUS.RETURNED);
   } else if (statusFilter === "UNPAID_FINE") {
-    query = query.eq("fine_status", LIBRARY_FINE_STATUS.UNPAID);
+    query = query
+      .eq("is_deleted", false)
+      .eq("fine_status", LIBRARY_FINE_STATUS.UNPAID);
   }
 
   const search =
@@ -724,6 +740,10 @@ const getIssuesService = async (branchId, userId, queryParams = {}) => {
       `borrower_name.ilike.%${search}%`,
       `borrower_phone.ilike.%${search}%`,
     ];
+    const numericSearch = search.replace(/^#/, "");
+    if (/^\d+$/.test(numericSearch)) {
+      orClauses.push(`serial_no.eq.${Number(numericSearch)}`);
+    }
     if (matchedBookIds.length > 0) {
       orClauses.push(`book_id.in.(${matchedBookIds.join(",")})`);
     }
@@ -846,6 +866,7 @@ const createIssueService = async (branchId, userId, payload) => {
     fine_status: LIBRARY_FINE_STATUS.NONE,
     notes: (payload.notes || "").trim(),
     issued_by: userId,
+    is_deleted: false,
   };
 
   const { data: createdIssue, error: insertErr } = await supabase
@@ -885,6 +906,15 @@ const fetchBranchIssueOrThrow = async (branchId, issueId) => {
   return issueRow;
 };
 
+const ensureActiveIssueOrThrow = (issueRow, alreadyDeletedMessage) => {
+  if (issueRow.is_deleted) {
+    throw new ApiError(
+      400,
+      alreadyDeletedMessage || "ডিলিট করা ইস্যুতে এই কাজ করা যাবে না"
+    );
+  }
+};
+
 const markIssueLostService = async (
   branchId,
   userId,
@@ -898,6 +928,7 @@ const markIssueLostService = async (
   );
 
   const issueRow = await fetchBranchIssueOrThrow(branchId, issueId);
+  ensureActiveIssueOrThrow(issueRow);
   if (issueRow.status !== LIBRARY_ISSUE_STATUS.ISSUED) {
     throw new ApiError(400, "শুধুমাত্র বর্তমানে ইস্যুকৃত বই হারানো হিসেবে চিহ্নিত করা যাবে");
   }
@@ -970,6 +1001,7 @@ const collectIssueFineService = async (
   );
 
   const issueRow = await fetchBranchIssueOrThrow(branchId, issueId);
+  ensureActiveIssueOrThrow(issueRow);
   if (issueRow.status !== LIBRARY_ISSUE_STATUS.LOST) {
     throw new ApiError(400, "শুধুমাত্র হারানো বইয়ের জরিমানা আদায় করা যাবে");
   }
@@ -1038,6 +1070,7 @@ const returnIssueService = async (branchId, userId, issueId, payload = {}) => {
   );
 
   const issueRow = await fetchBranchIssueOrThrow(branchId, issueId);
+  ensureActiveIssueOrThrow(issueRow);
   if (issueRow.status === LIBRARY_ISSUE_STATUS.RETURNED) {
     throw new ApiError(400, "এই বইটি ইতোমধ্যেই ফেরত নেওয়া হয়েছে");
   }
@@ -1136,6 +1169,7 @@ const deleteIssueService = async (branchId, userId, issueId) => {
   );
 
   const issueRow = await fetchBranchIssueOrThrow(branchId, issueId);
+  ensureActiveIssueOrThrow(issueRow, "এই ইস্যুটি ইতোমধ্যেই ডিলিট করা হয়েছে");
   if (issueRow.status !== LIBRARY_ISSUE_STATUS.ISSUED) {
     throw new ApiError(
       400,
@@ -1165,10 +1199,15 @@ const deleteIssueService = async (branchId, userId, issueId) => {
 
   const { data: deletedRow, error: deleteErr } = await supabase
     .from(LIBRARY_TABLES.ISSUES)
-    .delete()
+    .update({
+      is_deleted: true,
+      deleted_at: new Date().toISOString(),
+      deleted_by: userId,
+    })
     .eq("id", issueId)
     .eq("branch_id", branchId)
-    .select("id")
+    .eq("is_deleted", false)
+    .select(ISSUE_SELECT_WITH_RELATIONS)
     .maybeSingle();
 
   if (deleteErr) {
@@ -1178,7 +1217,7 @@ const deleteIssueService = async (branchId, userId, issueId) => {
     throw new ApiError(404, "বই ইস্যুর রেকর্ড পাওয়া যায়নি");
   }
 
-  const result = { deleted: true };
+  const result = { deleted: true, issue: normalizeIssueRow(deletedRow) };
   return result;
 };
 
